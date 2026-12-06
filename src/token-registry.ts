@@ -1,27 +1,33 @@
-export interface NewToken{
-    mint:string;
-    name:string;
-    symbol:string;
-    uri:string;
-    creator:string;
-    signature:string;
-    createdAt:number;
+
+export interface NewToken {
+  mint: string;
+  name: string;
+  symbol: string;
+  uri: string;
+  creator: string;
+  signature: string;
+  createdAt: number;
 }
-class TokenRegistry{
-    private tokens = new Map<string , NewToken>()
-    add(token:NewToken):boolean{
-        if(this.tokens.has(token.mint)){
-            return false
-        }
-        this.tokens.set(token.mint,token)
-        return true
+
+class TokenRegistry {
+  private tokens = new Map<string, NewToken>();
+
+  add(token: NewToken): boolean {
+    if (this.tokens.has(token.mint)) {
+      return false;
     }
-    getAll():NewToken[]{
-        return [...this.tokens.values()]
-    }
-     print(token: NewToken): void {
+
+    this.tokens.set(token.mint, token);
+    return true;
+  }
+
+  getAll(): NewToken[] {
+    return [...this.tokens.values()];
+  }
+
+  print(token: NewToken): void {
     console.log("\n================================");
-    console.log("NEW PUMP.FUN TOKEN");
+    console.log("ТОКЕН ДОБАВЛЕН В РЕЕСТР");
     console.log("================================");
     console.log("Name:", token.name);
     console.log("Symbol:", token.symbol);
@@ -35,5 +41,14 @@ class TokenRegistry{
     );
     console.log("================================\n");
   }
+
+  size(): number {
+    return this.tokens.size;
+  }
+
+  delete(mint: string): boolean {
+    return this.tokens.delete(mint);
+  }
 }
-export const tokenRegistry = new TokenRegistry()
+
+export const tokenRegistry = new TokenRegistry();

@@ -1,26 +1,21 @@
-
-import {
-  Connection,
-  PublicKey,
-  Logs,
-} from "@solana/web3.js";
+import { Connection, PublicKey, Logs } from "@solana/web3.js";
 
 const PUMPFUN_PROGRAM_ID = new PublicKey(
-  "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P"
+  "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P",
 );
 
 const processed = new Set<string>();
 
 function isCreation(logs: string[]): boolean {
   return logs.some((log) =>
-    /Instruction:\s*Create(?:V\d+)?(?:\s|$)/i.test(log)
+    /Instruction:\s*Create(?:V\d+)?(?:\s|$)/i.test(log),
   );
 }
 
 async function processCreation(
   connection: Connection,
   signature: string,
-  slot: number
+  slot: number,
 ) {
   try {
     const tx = await connection.getTransaction(signature, {
@@ -42,7 +37,7 @@ async function processCreation(
       "Time:",
       tx.blockTime
         ? new Date(Number(tx.blockTime) * 1000).toLocaleString()
-        : "Unknown"
+        : "Unknown",
     );
 
     console.log("Transaction loaded successfully");
@@ -50,17 +45,11 @@ async function processCreation(
     // Следующий этап:
     // извлечение mint, creator, name, symbol
   } catch (error) {
-    console.error(
-      "Ошибка загрузки создания:",
-      signature,
-      error
-    );
+    console.error("Ошибка загрузки создания:", signature, error);
   }
 }
 
-export function startPumpFunScanner(
-  connection: Connection
-) {
+export function startPumpFunScanner(connection: Connection) {
   console.log("Pump.fun WebSocket scanner запущен");
   console.log("Ожидаем создания токенов...");
 
@@ -86,13 +75,9 @@ export function startPumpFunScanner(
       console.log("Signature:", signature);
       console.log("Slot:", context.slot);
 
-      void processCreation(
-        connection,
-        signature,
-        Number(context.slot)
-      );
+      void processCreation(connection, signature, Number(context.slot));
     },
-    "confirmed"
+    "confirmed",
   );
 
   console.log("Подписка активна. ID:", subscriptionId);
