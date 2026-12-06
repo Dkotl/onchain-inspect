@@ -21,6 +21,7 @@
   },
   "homepage": "https://github.com/dmitrykotlyarov9797-sudo/onchain-inspect#readme",
   "dependencies": {
+    "@solana/spl-token": "^0.4.15",
     "@solana/web3.js": "^3.2.1",
     "better-sqlite3": "^13.2.0",
     "bs58": "^6.0.0",
