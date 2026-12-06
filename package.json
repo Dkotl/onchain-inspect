@@ -5,15 +5,8 @@
   "main": "index.js",
   "type": "module",
   "scripts": {
-    "dev": "tsx",
-    "discovery": "tsx src/workers/discovery.worker.ts",
-    "monitor": "tsx src/workers/monitoring.worker.ts",
-    "db:init": "tsx src/database/init.ts",
-    "db:test": "tsx src/database/test-repositories.ts",
-    "helius:test": "tsx src/blockchain/test-helius.ts",
-    "processor:test": "tsx src/blockchain/test-processor.ts",
-    "trade:test": "tsx src/analytics/test-trade-detector.ts",
-    "discovery:test": "tsx src/discovery/test-discovery.ts",
+    "dev": "tsx watch src/index.ts",
+    "start": "tsx src/index.ts",
     "typecheck": "tsc --noEmit"
   },
   "repository": {
@@ -28,7 +21,9 @@
   },
   "homepage": "https://github.com/dmitrykotlyarov9797-sudo/onchain-inspect#readme",
   "dependencies": {
+    "@solana/web3.js": "^3.2.1",
     "better-sqlite3": "^13.2.0",
+    "bs58": "^6.0.0",
     "dotenv": "^18.0.10",
     "pino": "^10.4.0",
     "zod": "^4.6.7"
