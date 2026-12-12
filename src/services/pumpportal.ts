@@ -51,15 +51,14 @@ export function connectPumpPortal() {
       const saved = saveToken(data);
 
       if (saved) {
-        console.log("💾 Токен сохранён:", data.mint);
+        console.log("\n💾 Токен сохранён:", data.mint);
       } else {
-        console.log("Токен уже существует:", data.mint);
+        console.log("\nТокен уже существует:", data.mint);
       }
 
       console.log("\n🆕 НОВЫЙ ТОКЕН PUMP.FUN");
       console.log("--------------------------------");
       console.log(data);
-
     } catch (error) {
       console.error("Ошибка обработки сообщения:", error);
     }

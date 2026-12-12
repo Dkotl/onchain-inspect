@@ -1,4 +1,4 @@
-import { db } from "../database/db.js";
+import { db, saveTokenAnalytics } from "../database/db.js";
 
 import {
   TOKEN_CHECK_DELAY_MS,
@@ -7,7 +7,10 @@ import {
 
 import { checkTokenSecurity } from "./security.js";
 import { collectTokenTransactions } from "./transactions.js";
+import { calculateTokenAnalytics } from "./analytics.js";
 
+// Берём токены, которые уже достигли возраста двух минут
+// и ещё не прошли проверку безопасности или не получили аналитику.
 const getPendingTokens = db.prepare(`
   SELECT mint, name, symbol, received_at, security_status
   FROM tokens
@@ -17,7 +20,7 @@ const getPendingTokens = db.prepare(`
       security_status = 'pending'
       OR (
         security_status = 'passed'
-        AND transactions_json IS NULL
+        AND analytics_json IS NULL
       )
     )
   ORDER BY received_at ASC
@@ -27,6 +30,7 @@ let timer: NodeJS.Timeout | undefined;
 let isChecking = false;
 
 async function checkTokens() {
+  // Не допускаем параллельного запуска двух циклов.
   if (isChecking) return;
 
   isChecking = true;
@@ -57,26 +61,46 @@ async function checkTokens() {
       console.log("Symbol:", token.symbol);
       console.log("Mint:", token.mint);
 
-      let securityPassed = token.security_status === "passed";
-
-      if (!securityPassed) {
-        securityPassed = await checkTokenSecurity(token.mint);
-      }
-
-      if (!securityPassed) {
-        continue;
-      }
-
       try {
-        await collectTokenTransactions(token.mint);
+        // Если безопасность уже проверена, повторно не проверяем.
+        let securityPassed = token.security_status === "passed";
+
+        if (!securityPassed) {
+          securityPassed = await checkTokenSecurity(token.mint);
+        }
+
+        // Если проверка не пройдена, переходим к следующему токену.
+        if (!securityPassed) {
+          continue;
+        }
+
+        // Получаем сделки за первые две минуты после создания.
+        const { trades, creationTime } =
+          await collectTokenTransactions(token.mint);
+
+        // Рассчитываем аналитические показатели.
+        const analytics = calculateTokenAnalytics(
+          trades,
+          creationTime,
+        );
+
+        // Сохраняем только готовый JSON, без сырых транзакций.
+        saveTokenAnalytics(token.mint, analytics);
+
+        console.log("✅ Аналитика сохранена");
+        console.log("Покупок:", analytics.total_buys);
+        console.log("Продаж:", analytics.total_sells);
+        console.log("Объём BUY:", analytics.buy_volume_sol, "SOL");
+        console.log("Объём SELL:", analytics.sell_volume_sol, "SOL");
+        console.log("Уникальных участников:", analytics.unique_traders);
       } catch (error) {
         console.error(
-          `⚠️ Ошибка сбора транзакций ${token.mint}:`,
+          `⚠️ Ошибка обработки токена ${token.mint}:`,
           error instanceof Error ? error.message : error,
         );
       }
 
-      // Пауза между токенами
+      // Небольшая пауза между токенами.
       await new Promise((resolve) => setTimeout(resolve, 1000));
     }
   } catch (error) {

@@ -9,6 +9,7 @@ const dataDir = path.resolve(DB_DIR);
 fs.mkdirSync(dataDir, { recursive: true });
 
 const db: Database.Database = new Database(path.join(dataDir, DB_FILE));
+
 export { db };
 
 db.pragma("journal_mode = WAL");
@@ -30,33 +31,19 @@ db.exec(`
     uri TEXT,
     is_mayhem_mode INTEGER,
     pool TEXT,
+
     received_at TEXT NOT NULL,
-    raw_json TEXT NOT NULL
+    raw_json TEXT NOT NULL,
+
+    -- Результат проверки Mint Authority и Freeze Authority
+    security_status TEXT NOT NULL DEFAULT 'pending',
+    security_checked_at TEXT,
+
+    -- Готовые показатели аналитики. Сырые сделки здесь не хранятся.
+    analytics_json TEXT
   )
 `);
-const columns = db.prepare("PRAGMA table_info(tokens)").all() as {
-  name: string;
-}[];
 
-if (!columns.some((column) => column.name === "security_status")) {
-  db.exec(`
-    ALTER TABLE tokens
-    ADD COLUMN security_status TEXT NOT NULL DEFAULT 'pending'
-  `);
-}
-
-if (!columns.some((column) => column.name === "security_checked_at")) {
-  db.exec(`
-    ALTER TABLE tokens
-    ADD COLUMN security_checked_at TEXT
-  `);
-}
-if (!columns.some((column) => column.name === "transactions_json")) {
-  db.exec(`
-    ALTER TABLE tokens
-    ADD COLUMN transactions_json TEXT
-  `);
-}
 const insertToken = db.prepare(`
   INSERT OR IGNORE INTO tokens (
     mint,
@@ -97,6 +84,13 @@ const insertToken = db.prepare(`
   )
 `);
 
+// Сохраняем рассчитанную аналитику в JSON для конкретного токена.
+const updateAnalytics = db.prepare(`
+  UPDATE tokens
+  SET analytics_json = ?
+  WHERE mint = ?
+`);
+
 export function saveToken(data: any) {
   const receivedAt = new Date().toISOString();
 
@@ -122,4 +116,13 @@ export function saveToken(data: any) {
   });
 
   return result.changes > 0;
+}
+
+// Записываем готовую аналитику. Сырые транзакции в БД не попадают.
+export function saveTokenAnalytics(mint: string, analytics: unknown) {
+  const result = updateAnalytics.run(JSON.stringify(analytics), mint);
+
+  if (result.changes === 0) {
+    throw new Error(`Не удалось сохранить аналитику токена ${mint}`);
+  }
 }
