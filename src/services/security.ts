@@ -1,5 +1,5 @@
 import "dotenv/config";
-
+import { collectTokenTransactions } from "./transactions.js";
 import { db } from "../database/db.js";
 import { HELIUS_RPC_URL } from "../config.js";
 
@@ -92,7 +92,9 @@ const deleteToken = db.prepare(`
   WHERE mint = ?
 `);
 
-export async function checkTokenSecurity(mint: string): Promise<void> {
+export async function checkTokenSecurity(
+  mint: string,
+): Promise<boolean> {
   console.log(`\n🛡 Проверяем безопасность: ${mint}`);
 
   try {
@@ -104,15 +106,16 @@ export async function checkTokenSecurity(mint: string): Promise<void> {
     if (result.mintAuthority || result.freezeAuthority) {
       deleteToken.run(mint);
 
-      console.log("❌ Токен удалён из базы: authority активна");
+      console.log("❌ Токен удалён: authority активна");
 
-      return;
+      return false;
     }
 
     markPassed.run(new Date().toISOString(), mint);
 
     console.log("✅ Проверка безопасности пройдена");
-    console.log("💾 В базе установлен статус: passed");
+
+    return true;
 
   } catch (error) {
     console.error(
@@ -120,6 +123,6 @@ export async function checkTokenSecurity(mint: string): Promise<void> {
       error instanceof Error ? error.message : error,
     );
 
-    // При ошибке RPC токен остаётся в базе со статусом pending.
+    return false;
   }
 }

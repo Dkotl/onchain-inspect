@@ -6,13 +6,20 @@ import {
 } from "../config.js";
 
 import { checkTokenSecurity } from "./security.js";
+import { collectTokenTransactions } from "./transactions.js";
 
 const getPendingTokens = db.prepare(`
-  SELECT mint, name, symbol, received_at
+  SELECT mint, name, symbol, received_at, security_status
   FROM tokens
   WHERE
-    security_status = 'pending'
-    AND received_at <= ?
+    received_at <= ?
+    AND (
+      security_status = 'pending'
+      OR (
+        security_status = 'passed'
+        AND transactions_json IS NULL
+      )
+    )
   ORDER BY received_at ASC
 `);
 
@@ -34,6 +41,7 @@ async function checkTokens() {
       name: string | null;
       symbol: string | null;
       received_at: string;
+      security_status: string;
     }[];
 
     if (tokens.length === 0) {
@@ -41,7 +49,7 @@ async function checkTokens() {
       return;
     }
 
-    console.log(`\n🔎 Токенов для проверки: ${tokens.length}`);
+    console.log(`\n🔎 Токенов в очереди: ${tokens.length}`);
 
     for (const token of tokens) {
       console.log("--------------------------------");
@@ -49,9 +57,26 @@ async function checkTokens() {
       console.log("Symbol:", token.symbol);
       console.log("Mint:", token.mint);
 
-      await checkTokenSecurity(token.mint);
+      let securityPassed = token.security_status === "passed";
 
-      // Небольшая пауза между запросами к Helius
+      if (!securityPassed) {
+        securityPassed = await checkTokenSecurity(token.mint);
+      }
+
+      if (!securityPassed) {
+        continue;
+      }
+
+      try {
+        await collectTokenTransactions(token.mint);
+      } catch (error) {
+        console.error(
+          `⚠️ Ошибка сбора транзакций ${token.mint}:`,
+          error instanceof Error ? error.message : error,
+        );
+      }
+
+      // Пауза между токенами
       await new Promise((resolve) => setTimeout(resolve, 1000));
     }
   } catch (error) {
@@ -62,7 +87,7 @@ async function checkTokens() {
 }
 
 export function startTokenMonitor() {
-  console.log("🟢 Мониторинг безопасности запущен");
+  console.log("🟢 Мониторинг токенов запущен");
 
   void checkTokens();
 

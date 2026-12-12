@@ -34,9 +34,9 @@ db.exec(`
     raw_json TEXT NOT NULL
   )
 `);
-const columns = db
-  .prepare("PRAGMA table_info(tokens)")
-  .all() as { name: string }[];
+const columns = db.prepare("PRAGMA table_info(tokens)").all() as {
+  name: string;
+}[];
 
 if (!columns.some((column) => column.name === "security_status")) {
   db.exec(`
@@ -49,6 +49,12 @@ if (!columns.some((column) => column.name === "security_checked_at")) {
   db.exec(`
     ALTER TABLE tokens
     ADD COLUMN security_checked_at TEXT
+  `);
+}
+if (!columns.some((column) => column.name === "transactions_json")) {
+  db.exec(`
+    ALTER TABLE tokens
+    ADD COLUMN transactions_json TEXT
   `);
 }
 const insertToken = db.prepare(`
