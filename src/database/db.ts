@@ -34,7 +34,23 @@ db.exec(`
     raw_json TEXT NOT NULL
   )
 `);
+const columns = db
+  .prepare("PRAGMA table_info(tokens)")
+  .all() as { name: string }[];
 
+if (!columns.some((column) => column.name === "security_status")) {
+  db.exec(`
+    ALTER TABLE tokens
+    ADD COLUMN security_status TEXT NOT NULL DEFAULT 'pending'
+  `);
+}
+
+if (!columns.some((column) => column.name === "security_checked_at")) {
+  db.exec(`
+    ALTER TABLE tokens
+    ADD COLUMN security_checked_at TEXT
+  `);
+}
 const insertToken = db.prepare(`
   INSERT OR IGNORE INTO tokens (
     mint,

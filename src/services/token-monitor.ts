@@ -5,55 +5,70 @@ import {
   TOKEN_CHECK_INTERVAL_MS,
 } from "../config.js";
 
-// Получаем токены, которые ожидают проверки
+import { checkTokenSecurity } from "./security.js";
+
 const getPendingTokens = db.prepare(`
   SELECT mint, name, symbol, received_at
   FROM tokens
-  WHERE received_at <= ?
+  WHERE
+    security_status = 'pending'
+    AND received_at <= ?
   ORDER BY received_at ASC
 `);
 
 let timer: NodeJS.Timeout | undefined;
+let isChecking = false;
 
-function checkTokens() {
-  const checkTime = Date.now() - TOKEN_CHECK_DELAY_MS;
+async function checkTokens() {
+  if (isChecking) return;
 
-  const tokens = getPendingTokens.all(
-    new Date(checkTime).toISOString(),
-  ) as {
-    mint: string;
-    name: string | null;
-    symbol: string | null;
-    received_at: string;
-  }[];
+  isChecking = true;
 
-  if (tokens.length === 0) {
-    console.log("⏳ Пока нет токенов для проверки");
-    return;
-  }
+  try {
+    const checkTime = Date.now() - TOKEN_CHECK_DELAY_MS;
 
-  console.log(`\n🔎 Найдено токенов для проверки: ${tokens.length}`);
+    const tokens = getPendingTokens.all(
+      new Date(checkTime).toISOString(),
+    ) as {
+      mint: string;
+      name: string | null;
+      symbol: string | null;
+      received_at: string;
+    }[];
 
-  for (const token of tokens) {
-    console.log("--------------------------------");
-    console.log("Mint:", token.mint);
-    console.log("Name:", token.name);
-    console.log("Symbol:", token.symbol);
-    console.log("Получен:", token.received_at);
+    if (tokens.length === 0) {
+      console.log("⏳ Нет токенов для проверки");
+      return;
+    }
 
-    console.log("✅ Время ожидания 2 минуты прошло");
+    console.log(`\n🔎 Токенов для проверки: ${tokens.length}`);
+
+    for (const token of tokens) {
+      console.log("--------------------------------");
+      console.log("Name:", token.name);
+      console.log("Symbol:", token.symbol);
+      console.log("Mint:", token.mint);
+
+      await checkTokenSecurity(token.mint);
+
+      // Небольшая пауза между запросами к Helius
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+    }
+  } catch (error) {
+    console.error("Ошибка мониторинга:", error);
+  } finally {
+    isChecking = false;
   }
 }
 
 export function startTokenMonitor() {
-  console.log("🟢 Мониторинг времени запущен");
+  console.log("🟢 Мониторинг безопасности запущен");
 
-  checkTokens();
+  void checkTokens();
 
-  timer = setInterval(
-    checkTokens,
-    TOKEN_CHECK_INTERVAL_MS,
-  );
+  timer = setInterval(() => {
+    void checkTokens();
+  }, TOKEN_CHECK_INTERVAL_MS);
 }
 
 export function stopTokenMonitor() {
