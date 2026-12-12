@@ -5,8 +5,8 @@
   "main": "index.js",
   "type": "module",
   "scripts": {
-    "dev": "tsx watch src/index.ts",
-    "start": "tsx src/index.ts",
+    "history": "tsx src/scripts/fetch-token-prices.ts",
+    "analyze": "tsx src/index.ts",
     "typecheck": "tsc --noEmit"
   },
   "repository": {
