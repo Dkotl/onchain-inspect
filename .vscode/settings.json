@@ -1,7 +1,6 @@
 {
   "git.ignoreLimitWarning": true,
   "editor.formatOnSave": true,
-  "editor.defaultFormatter": "rvest.vs-code-prettier-eslint",
   "editor.codeActionsOnSave": {
     "source.addMissingImports": "always",
     "source.fixAll.eslint": "explicit",
