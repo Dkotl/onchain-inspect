@@ -23,6 +23,7 @@
     "**/dist": true,
     "**/build": true
   },
+  "workbench.panel.defaultLocation": "right",
   "workbench.list.smoothScrolling": true,
   "workbench.colorTheme": "GitHub Dark",
   "workbench.iconTheme": "material-icon-theme",
