@@ -11,12 +11,12 @@ let reconnectDelay = 1000;
 const processed = new Set<string>();
 
 export function connectPumpPortal() {
-  console.log("Подключаемся к PumpPortal...");
+  // console.log("Подключаемся к PumpPortal...");
 
   ws = new WebSocket(WS_URL);
 
   ws.on("open", () => {
-    console.log("🟢 Подключено к PumpPortal");
+    // console.log("🟢 Подключено к PumpPortal");
 
     reconnectDelay = 1000;
 
@@ -26,7 +26,7 @@ export function connectPumpPortal() {
       }),
     );
 
-    console.log("Ожидаем новые токены Pump.fun...");
+    // console.log("Ожидаем новые токены Pump.fun...");
   });
 
   ws.on("message", (raw) => {
@@ -51,14 +51,14 @@ export function connectPumpPortal() {
       const saved = saveToken(data);
 
       if (saved) {
-        console.log("\n💾 Токен сохранён:", data.mint);
+        // console.log("\n💾 Токен сохранён:", data.mint);
       } else {
-        console.log("\nТокен уже существует:", data.mint);
+        // console.log("\nТокен уже существует:", data.mint);
       }
 
-      console.log("\n🆕 НОВЫЙ ТОКЕН PUMP.FUN");
-      console.log("--------------------------------");
-      console.log(data);
+      // console.log("\n🆕 НОВЫЙ ТОКЕН PUMP.FUN");
+      // console.log("--------------------------------");
+      // console.log(data);
     } catch (error) {
       console.error("Ошибка обработки сообщения:", error);
     }

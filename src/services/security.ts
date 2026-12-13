@@ -95,25 +95,25 @@ const deleteToken = db.prepare(`
 export async function checkTokenSecurity(
   mint: string,
 ): Promise<boolean> {
-  console.log(`\n🛡 Проверяем безопасность: ${mint}`);
+  // console.log(`\n🛡 Проверяем безопасность: ${mint}`);
 
   try {
     const result = await getMintAuthorities(mint);
 
-    console.log("Mint Authority:", result.mintAuthority);
-    console.log("Freeze Authority:", result.freezeAuthority);
+    // console.log("Mint Authority:", result.mintAuthority);
+    // console.log("Freeze Authority:", result.freezeAuthority);
 
     if (result.mintAuthority || result.freezeAuthority) {
       deleteToken.run(mint);
 
-      console.log("❌ Токен удалён: authority активна");
+      // console.log("❌ Токен удалён: authority активна");
 
       return false;
     }
 
     markPassed.run(new Date().toISOString(), mint);
 
-    console.log("✅ Проверка безопасности пройдена");
+    // console.log("✅ Проверка безопасности пройдена");
 
     return true;
 

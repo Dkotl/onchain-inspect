@@ -1,4 +1,3 @@
-
 import "dotenv/config";
 
 import BN from "bn.js";
@@ -12,9 +11,11 @@ import {
   TransactionInstruction,
   TransactionMessage,
   VersionedTransaction,
+  AccountInfo,
 } from "@solana/web3.js";
 
 import {
+  bondingCurvePda,
   getBuyTokenAmountFromSolAmount,
   getSellSolAmountFromTokenAmount,
   PUMP_SDK,
@@ -51,8 +52,11 @@ const LAMPORTS_PER_SOL = 1_000_000_000;
 const COMMITMENT: Commitment = "confirmed";
 const FINALIZED: Commitment = "finalized";
 
-const CHECK_INTERVAL_MS = 5_000;
-const RECONCILE_INTERVAL_MS = 15_000;
+const RECONCILE_INTERVAL_MS = 60_000;
+const FEE_CACHE_INTERVAL_MS = 60_000;
+
+// Интервал между расчётами TP/SL для одного токена.
+const WS_CHECK_INTERVAL_MS = 3_000;
 
 if (!HELIUS_RPC_URL || !HELIUS_WS_URL) {
   throw new Error("Не указан HELIUS_API_KEY");
@@ -99,18 +103,15 @@ interface Position {
 // ======================================================
 
 function getSlippageFraction(): number {
-  const fraction = SLIPPAGE > 1
-    ? SLIPPAGE / 100
-    : SLIPPAGE;
+  const fraction =
+    SLIPPAGE > 1 ? SLIPPAGE / 100 : SLIPPAGE;
 
   if (
     !Number.isFinite(fraction) ||
     fraction < 0 ||
     fraction >= 1
   ) {
-    throw new Error(
-      `Некорректный SLIPPAGE: ${SLIPPAGE}`,
-    );
+    throw new Error(`Некорректный SLIPPAGE: ${SLIPPAGE}`);
   }
 
   return fraction;
@@ -121,10 +122,8 @@ function getSdkSlippage(): number {
 }
 
 function getMinimumSolOut(amount: BN): BN {
-  const slippage = getSlippageFraction();
-
   const multiplier = Math.floor(
-    (1 - slippage) * 10_000,
+    (1 - getSlippageFraction()) * 10_000,
   );
 
   return amount
@@ -233,9 +232,37 @@ let active = false;
 let processingCandidates = false;
 let reconciling = false;
 
-let checkTimer: ReturnType<typeof setInterval> | null = null;
+let reconcileTimer: ReturnType<typeof setInterval> | null = null;
+let feeCacheTimer: ReturnType<typeof setInterval> | null = null;
 
 const checkingPositions = new Set<string>();
+
+// mint -> WebSocket subscription ID
+const wsSubscriptions = new Map<string, number>();
+
+// Последнее полученное состояние bonding curve для каждого mint.
+const pendingCurveUpdates = new Map<
+  string,
+  AccountInfo<Buffer>
+>();
+
+// Время последнего фактического расчёта TP/SL для каждого mint.
+const lastWsCheck = new Map<string, number>();
+
+// Таймер отложенного расчёта для каждого mint.
+const wsCheckTimers = new Map<
+  string,
+  ReturnType<typeof setTimeout>
+>();
+
+// Кэш конфигурации Pump SDK.
+let cachedGlobal:
+  | Awaited<ReturnType<typeof pumpSdk.fetchGlobal>>
+  | null = null;
+
+let cachedFeeConfig:
+  | Awaited<ReturnType<typeof pumpSdk.fetchFeeConfig>>
+  | null = null;
 
 // ======================================================
 // HELPERS
@@ -258,9 +285,7 @@ async function getTokenProgram(
   );
 
   if (!info) {
-    throw new Error(
-      `Mint не найден: ${mint.toBase58()}`,
-    );
+    throw new Error(`Mint не найден: ${mint.toBase58()}`);
   }
 
   if (
@@ -283,9 +308,7 @@ async function getTokenBalance(
   );
 
   if (!mintInfo) {
-    throw new Error(
-      `Mint не найден: ${mint.toBase58()}`,
-    );
+    throw new Error(`Mint не найден: ${mint.toBase58()}`);
   }
 
   const tokenProgram = mintInfo.owner.equals(
@@ -329,9 +352,7 @@ async function sendInstructions(
   onSubmitted: (signature: string) => void,
 ): Promise<string> {
   if (!instructions.length) {
-    throw new Error(
-      "Pump SDK не вернул инструкции",
-    );
+    throw new Error("Pump SDK не вернул инструкции");
   }
 
   const latest = await connection.getLatestBlockhash(
@@ -358,9 +379,6 @@ async function sendInstructions(
   );
 
   // Сохраняем подпись сразу после отправки.
-  // Если дальнейшая проверка прервётся,
-  // позиция останется доступной для сверки.
-
   onSubmitted(signature);
 
   console.log("📨 Транзакция отправлена:", signature);
@@ -386,6 +404,22 @@ async function sendInstructions(
 }
 
 // ======================================================
+// CACHE
+// ======================================================
+
+async function refreshFeeCache(): Promise<void> {
+  const [global, feeConfig] = await Promise.all([
+    pumpSdk.fetchGlobal(),
+    pumpSdk.fetchFeeConfig(),
+  ]);
+
+  cachedGlobal = global;
+  cachedFeeConfig = feeConfig;
+
+  console.log("🔄 Кэш Pump Global и FeeConfig обновлён");
+}
+
+// ======================================================
 // BUY
 // ======================================================
 
@@ -399,9 +433,7 @@ async function buyToken(
 
   if (!reservation.changes) return;
 
-  console.log(
-    `\n🟢 BUY ${token.symbol ?? token.mint}`,
-  );
+  console.log(`\n🟢 BUY ${token.symbol ?? token.mint}`);
 
   try {
     const mint = new PublicKey(token.mint);
@@ -427,9 +459,7 @@ async function buyToken(
     }
 
     const solAmount = new BN(
-      Math.round(
-        BUY_AMOUNT_SOL * LAMPORTS_PER_SOL,
-      ),
+      Math.round(BUY_AMOUNT_SOL * LAMPORTS_PER_SOL),
     );
 
     const amount = getBuyTokenAmountFromSolAmount({
@@ -485,16 +515,14 @@ async function buyToken(
     );
 
     console.log("✅ BUY подтверждён:", signature);
-    console.log(
-      "Получено токенов:",
-      received.toString(),
-    );
+    console.log("Получено токенов:", received.toString());
+
+    // После подтверждённой покупки включаем WS-мониторинг.
+    await subscribePosition(token.mint);
   } catch (error) {
     console.error(
       `❌ BUY ${token.mint}:`,
-      error instanceof Error
-        ? error.message
-        : error,
+      error instanceof Error ? error.message : error,
     );
 
     const row = db
@@ -516,41 +544,6 @@ async function buyToken(
 }
 
 // ======================================================
-// SELL QUOTE
-// ======================================================
-
-async function getSellQuote(
-  mint: PublicKey,
-  amount: BN,
-): Promise<BN> {
-  const tokenProgram = await getTokenProgram(mint);
-
-  const [global, feeConfig, state] = await Promise.all([
-    pumpSdk.fetchGlobal(),
-    pumpSdk.fetchFeeConfig(),
-    pumpSdk.fetchSellState(
-      mint,
-      wallet.publicKey,
-      tokenProgram,
-    ),
-  ]);
-
-  if (state.bondingCurve.complete) {
-    throw new Error(
-      "Токен мигрировал в PumpSwap. Продажа через bonding curve невозможна.",
-    );
-  }
-
-  return getSellSolAmountFromTokenAmount({
-    global,
-    feeConfig,
-    mintSupply: state.bondingCurve.tokenTotalSupply,
-    bondingCurve: state.bondingCurve,
-    amount,
-  });
-}
-
-// ======================================================
 // SELL
 // ======================================================
 
@@ -561,9 +554,7 @@ async function sellPosition(
     return;
   }
 
-  console.log(
-    `\n🔴 SELL ${position.symbol ?? position.mint}`,
-  );
+  console.log(`\n🔴 SELL ${position.symbol ?? position.mint}`);
 
   try {
     const mint = new PublicKey(position.mint);
@@ -590,7 +581,7 @@ async function sellPosition(
 
     if (state.bondingCurve.complete) {
       throw new Error(
-        "Токен мигрировал в PumpSwap. Продажа через bonding curve запрещена.",
+        "Токен мигрировал. Продажа через bonding curve невозможна.",
       );
     }
 
@@ -602,26 +593,11 @@ async function sellPosition(
       amount: balance,
     });
 
-    // Минимально допустимый выход SOL
-    // с учётом заданного проскальзывания.
-
     const minSolOut = getMinimumSolOut(solAmount);
 
-    console.log(
-      "Расчётный выход SOL:",
-      toSol(solAmount),
-    );
-
-    console.log(
-      "Минимальный выход SOL:",
-      toSol(minSolOut),
-    );
-
-    console.log(
-      "Slippage:",
-      getSlippageFraction() * 100,
-      "%",
-    );
+    console.log("Расчётный выход SOL:", toSol(solAmount));
+    console.log("Минимальный выход SOL:", toSol(minSolOut));
+    console.log("Slippage:", getSlippageFraction() * 100, "%");
 
     const instructions =
       await PUMP_SDK.sellV2Instructions({
@@ -632,13 +608,7 @@ async function sellPosition(
         mint,
         user: wallet.publicKey,
         amount: balance,
-
-        // ВАЖНО:
-        // Передаём минимальный выход после slippage,
-        // а не полный расчётный solAmount.
-
         quoteAmount: minSolOut,
-
         slippage: getSdkSlippage(),
         tokenProgram,
       });
@@ -649,9 +619,6 @@ async function sellPosition(
         saveSellSignature.run(sig, position.mint);
       },
     );
-
-    // После finalized проверяем фактический баланс
-    // через finalized RPC state.
 
     const balanceAfter = await getTokenBalance(
       mint,
@@ -666,15 +633,15 @@ async function sellPosition(
 
     deleteSoldPosition.run(position.mint);
 
+    await unsubscribePosition(position.mint);
+
     console.log("✅ SELL подтверждён:", signature);
     console.log("Позиция полностью продана");
     console.log("Позиция удалена из БД");
   } catch (error) {
     console.error(
       `❌ SELL ${position.mint}:`,
-      error instanceof Error
-        ? error.message
-        : error,
+      error instanceof Error ? error.message : error,
     );
 
     const row = db
@@ -700,82 +667,277 @@ async function sellPosition(
 }
 
 // ======================================================
-// POSITION MONITORING
+// WEBSOCKET PRICE MONITORING
 // ======================================================
 
-async function checkPosition(
+async function evaluateCurveUpdate(
   mintString: string,
+  accountInfo: AccountInfo<Buffer>,
 ): Promise<void> {
+  if (!active) return;
+
+  const position = db
+    .prepare(`
+      SELECT mint, name, symbol, entry_sol, token_amount_raw,
+             position_status, buy_signature, sell_signature
+      FROM tokens
+      WHERE mint = ? AND position_status = 'open'
+    `)
+    .get(mintString) as Position | undefined;
+
   if (
-    !active ||
-    checkingPositions.has(mintString)
+    !position ||
+    !position.entry_sol ||
+    !position.token_amount_raw
   ) {
     return;
   }
 
+  if (!cachedGlobal || !cachedFeeConfig) {
+    return;
+  }
+
+  const curve = PUMP_SDK.decodeBondingCurveNullable(
+    accountInfo,
+  );
+
+  if (!curve) {
+    console.error(
+      "Не удалось декодировать bonding curve:",
+      mintString,
+    );
+    return;
+  }
+
+  if (curve.complete) {
+    console.warn(
+      "⚠️ Bonding curve завершена, мониторинг цены остановлен:",
+      mintString,
+    );
+    return;
+  }
+
+  const amount = new BN(position.token_amount_raw);
+
+  const solOut = getSellSolAmountFromTokenAmount({
+    global: cachedGlobal,
+    feeConfig: cachedFeeConfig,
+    mintSupply: curve.tokenTotalSupply,
+    bondingCurve: curve,
+    amount,
+  });
+
+  const currentValue = toSol(solOut);
+
+  const pnl =
+    (currentValue / position.entry_sol - 1) * 100;
+
+  console.log(
+    `📊 WS ${position.symbol ?? mintString}: ${pnl.toFixed(2)}%`,
+  );
+
+  if (pnl >= TAKE_PROFIT_PERCENT) {
+    console.log("🎯 TAKE PROFIT — WebSocket");
+    await sellPosition(position);
+  } else if (pnl <= -STOP_LOSS_PERCENT) {
+    console.log("🛑 STOP LOSS — WebSocket");
+    await sellPosition(position);
+  }
+}
+
+// ======================================================
+// WEBSOCKET EVENT QUEUE — 3 SECOND THROTTLE
+// ======================================================
+
+// Планирует расчёт не чаще одного раза за интервал на mint.
+// Если обновления продолжают поступать, в очереди хранится
+// только самое последнее состояние bonding curve.
+function scheduleCurveCheck(mintString: string): void {
+  if (!active || wsCheckTimers.has(mintString)) {
+    return;
+  }
+
+  const lastCheck = lastWsCheck.get(mintString) ?? 0;
+  const elapsed = Date.now() - lastCheck;
+
+  const delay = Math.max(
+    0,
+    WS_CHECK_INTERVAL_MS - elapsed,
+  );
+
+  const timer = setTimeout(() => {
+    wsCheckTimers.delete(mintString);
+
+    if (
+      !active ||
+      !pendingCurveUpdates.has(mintString)
+    ) {
+      return;
+    }
+
+    void drainCurveUpdates(mintString);
+  }, delay);
+
+  wsCheckTimers.set(mintString, timer);
+}
+
+// Обрабатывает одно последнее событие.
+// Новые события во время расчёта остаются в pendingCurveUpdates
+// и будут обработаны отдельным запуском после интервала.
+async function drainCurveUpdates(
+  mintString: string,
+): Promise<void> {
+  if (!active || checkingPositions.has(mintString)) {
+    return;
+  }
+
+  const accountInfo =
+    pendingCurveUpdates.get(mintString);
+
+  if (!accountInfo) {
+    return;
+  }
+
+  pendingCurveUpdates.delete(mintString);
+
   checkingPositions.add(mintString);
 
+  // Отмечаем время фактического начала расчёта.
+  lastWsCheck.set(mintString, Date.now());
+
   try {
-    const position = db
-      .prepare(
-        `
-        SELECT mint, name, symbol, entry_sol, token_amount_raw,
-               position_status, buy_signature, sell_signature
-        FROM tokens
-        WHERE mint = ? AND position_status = 'open'
-        `,
-      )
-      .get(mintString) as Position | undefined;
-
-    if (!position || !position.entry_sol) {
-      return;
-    }
-
-    const mint = new PublicKey(mintString);
-
-    const balance = await getTokenBalance(mint);
-
-    if (balance.lte(new BN(0))) {
-      console.error(
-        "⚠️ Нулевой баланс открытой позиции:",
-        mintString,
-      );
-
-      return;
-    }
-
-    const solOut = await getSellQuote(
-      mint,
-      balance,
+    await evaluateCurveUpdate(
+      mintString,
+      accountInfo,
     );
-
-    const currentValue = toSol(solOut);
-
-    const pnl =
-      (currentValue / position.entry_sol - 1) * 100;
-
-    console.log(
-      `📊 ${position.symbol ?? mintString}: ${pnl.toFixed(2)}%`,
-    );
-
-    if (pnl >= TAKE_PROFIT_PERCENT) {
-      console.log("🎯 TAKE PROFIT");
-
-      await sellPosition(position);
-    } else if (pnl <= -STOP_LOSS_PERCENT) {
-      console.log("🛑 STOP LOSS");
-
-      await sellPosition(position);
-    }
   } catch (error) {
     console.error(
-      `Ошибка проверки позиции ${mintString}:`,
-      error instanceof Error
-        ? error.message
-        : error,
+      `Ошибка WS-проверки ${mintString}:`,
+      error instanceof Error ? error.message : error,
     );
   } finally {
     checkingPositions.delete(mintString);
+
+    // Если во время расчёта пришли новые события,
+    // запланируем обработку последнего состояния.
+    if (
+      active &&
+      pendingCurveUpdates.has(mintString)
+    ) {
+      scheduleCurveCheck(mintString);
+    }
+  }
+}
+
+function enqueueCurveUpdate(
+  mintString: string,
+  accountInfo: AccountInfo<Buffer>,
+): void {
+  if (!active) return;
+
+  // Перезаписываем старое состояние новым.
+  pendingCurveUpdates.set(mintString, accountInfo);
+
+  scheduleCurveCheck(mintString);
+}
+
+// ======================================================
+// WEBSOCKET SUBSCRIPTIONS
+// ======================================================
+
+async function subscribePosition(
+  mintString: string,
+): Promise<void> {
+  if (!active || wsSubscriptions.has(mintString)) {
+    return;
+  }
+
+  const mint = new PublicKey(mintString);
+  const curveAddress = bondingCurvePda(mint);
+
+  const subscriptionId = connection.onAccountChange(
+    curveAddress,
+    (accountInfo) => {
+      enqueueCurveUpdate(mintString, accountInfo);
+    },
+    COMMITMENT,
+  );
+
+  wsSubscriptions.set(mintString, subscriptionId);
+
+  console.log(
+    "🔌 WebSocket подписка:",
+    mintString,
+    "->",
+    curveAddress.toBase58(),
+  );
+
+  try {
+    // Однократное получение начального состояния.
+    // После этого цена отслеживается через WebSocket.
+    const initialInfo = await connection.getAccountInfo(
+      curveAddress,
+      COMMITMENT,
+    );
+
+    if (initialInfo && active) {
+      enqueueCurveUpdate(mintString, initialInfo);
+    }
+  } catch (error) {
+    console.error(
+      `Ошибка начальной загрузки curve ${mintString}:`,
+      error instanceof Error ? error.message : error,
+    );
+  }
+}
+
+async function unsubscribePosition(
+  mintString: string,
+): Promise<void> {
+  const subscriptionId =
+    wsSubscriptions.get(mintString);
+
+  if (subscriptionId !== undefined) {
+    wsSubscriptions.delete(mintString);
+
+    try {
+      await connection.removeAccountChangeListener(
+        subscriptionId,
+      );
+
+      console.log(
+        "🔌 WebSocket подписка удалена:",
+        mintString,
+      );
+    } catch (error) {
+      console.error(
+        `Ошибка удаления WS-подписки ${mintString}:`,
+        error,
+      );
+    }
+  }
+
+  // Удаляем все отложенные данные и таймеры токена.
+  pendingCurveUpdates.delete(mintString);
+  lastWsCheck.delete(mintString);
+
+  const timer = wsCheckTimers.get(mintString);
+
+  if (timer) {
+    clearTimeout(timer);
+    wsCheckTimers.delete(mintString);
+  }
+}
+
+async function restoreWebSocketSubscriptions(): Promise<void> {
+  const positions = getPositions.all() as Position[];
+
+  for (const position of positions) {
+    if (!active) break;
+
+    if (position.position_status === "open") {
+      await subscribePosition(position.mint);
+    }
   }
 }
 
@@ -784,7 +946,7 @@ async function checkPosition(
 // ======================================================
 
 async function reconcilePendingPositions(): Promise<void> {
-  if (reconciling) return;
+  if (reconciling || !active) return;
 
   reconciling = true;
 
@@ -806,12 +968,11 @@ async function reconcilePendingPositions(): Promise<void> {
           ? position.sell_signature
           : position.buy_signature;
 
-        // Нет подписи: транзакция не была отправлена
-        // либо подпись не успела сохраниться.
-
         if (!signature) {
           if (isSelling) {
             restorePosition.run(position.mint);
+
+            await subscribePosition(position.mint);
           } else {
             const balance = await getTokenBalance(
               new PublicKey(position.mint),
@@ -825,6 +986,8 @@ async function reconcilePendingPositions(): Promise<void> {
                 new Date().toISOString(),
                 position.mint,
               );
+
+              await subscribePosition(position.mint);
             } else {
               resetBuy.run(position.mint);
             }
@@ -843,14 +1006,9 @@ async function reconcilePendingPositions(): Promise<void> {
 
         const status = result.value[0];
 
-        // RPC ещё не нашёл транзакцию.
-        // Ничего не меняем, ждём следующей сверки.
-
         if (!status) {
           continue;
         }
-
-        // Транзакция завершилась ошибкой.
 
         if (status.err) {
           console.error(
@@ -860,15 +1018,14 @@ async function reconcilePendingPositions(): Promise<void> {
 
           if (isSelling) {
             restorePosition.run(position.mint);
+
+            await subscribePosition(position.mint);
           } else {
             resetBuy.run(position.mint);
           }
 
           continue;
         }
-
-        // Не принимаем confirmed за окончательный результат.
-        // Ждём finalized.
 
         if (
           status.confirmationStatus !== "finalized"
@@ -885,15 +1042,16 @@ async function reconcilePendingPositions(): Promise<void> {
           if (balance.isZero()) {
             deleteSoldPosition.run(position.mint);
 
+            await unsubscribePosition(position.mint);
+
             console.log(
               "✅ Продажа подтверждена, позиция удалена:",
               position.mint,
             );
           } else {
-            // Продажа подтверждена, но токены остались.
-            // Возвращаем остаток в open для повторной оценки.
-
             restorePosition.run(position.mint);
+
+            await subscribePosition(position.mint);
 
             console.warn(
               "SELL finalized, но токены остались. Позиция возвращена в open:",
@@ -906,8 +1064,6 @@ async function reconcilePendingPositions(): Promise<void> {
           continue;
         }
 
-        // Восстановление BUY.
-
         if (balance.gt(new BN(0))) {
           updateRecoveredPosition.run(
             BUY_AMOUNT_SOL,
@@ -915,6 +1071,8 @@ async function reconcilePendingPositions(): Promise<void> {
             new Date().toISOString(),
             position.mint,
           );
+
+          await subscribePosition(position.mint);
 
           console.log(
             "✅ Покупка восстановлена:",
@@ -929,14 +1087,9 @@ async function reconcilePendingPositions(): Promise<void> {
           );
         }
       } catch (error) {
-        // При ошибке RPC или неизвестном статусе
-        // ничего не удаляем и не меняем.
-
         console.error(
           `Ошибка сверки ${position.mint}:`,
-          error instanceof Error
-            ? error.message
-            : error,
+          error instanceof Error ? error.message : error,
         );
       }
     }
@@ -955,62 +1108,51 @@ export async function startTrading(): Promise<void> {
   active = true;
 
   console.log("\n🚀 ТОРГОВЛЯ ЗАПУЩЕНА");
-
-  console.log(
-    "Wallet:",
-    wallet.publicKey.toBase58(),
-  );
-
+  console.log("Wallet:", wallet.publicKey.toBase58());
   console.log("BUY:", BUY_AMOUNT_SOL, "SOL");
+  console.log("TP:", TAKE_PROFIT_PERCENT, "%");
+  console.log("SL:", STOP_LOSS_PERCENT, "%");
+  console.log("Slippage:", getSlippageFraction() * 100, "%");
+  console.log("Max positions:", MAX_OPEN_POSITIONS);
+  console.log("TP/SL: WebSocket");
+  console.log("WS check interval:", WS_CHECK_INTERVAL_MS, "ms");
+  console.log("Reconciliation:", RECONCILE_INTERVAL_MS, "ms");
 
-  console.log(
-    "TP:",
-    TAKE_PROFIT_PERCENT,
-    "%",
-  );
+  try {
+    await refreshFeeCache();
 
-  console.log(
-    "SL:",
-    STOP_LOSS_PERCENT,
-    "%",
-  );
+    await reconcilePendingPositions();
 
-  console.log(
-    "Slippage:",
-    getSlippageFraction() * 100,
-    "%",
-  );
+    await restoreWebSocketSubscriptions();
 
-  console.log(
-    "Max positions:",
-    MAX_OPEN_POSITIONS,
-  );
-
-  await reconcilePendingPositions();
-
-  checkTimer = setInterval(() => {
-    if (!active) return;
-
-    void (async () => {
-      // Сначала сверяем незавершённые транзакции.
-
-      await reconcilePendingPositions();
-
-      if (!active) return;
-
-      const positions = getPositions.all() as Position[];
-
-      for (const position of positions) {
-        if (!active) break;
-
-        if (position.position_status === "open") {
-          await checkPosition(position.mint);
-        }
+    reconcileTimer = setInterval(() => {
+      if (active) {
+        void reconcilePendingPositions();
       }
-    })();
-  }, CHECK_INTERVAL_MS);
+    }, RECONCILE_INTERVAL_MS);
 
-  console.log("✅ Мониторинг позиций активен");
+    feeCacheTimer = setInterval(() => {
+      if (active) {
+        void refreshFeeCache().catch((error) => {
+          console.error(
+            "Ошибка обновления fee cache:",
+            error instanceof Error ? error.message : error,
+          );
+        });
+      }
+    }, FEE_CACHE_INTERVAL_MS);
+
+    console.log("✅ WebSocket-мониторинг активен");
+  } catch (error) {
+    active = false;
+
+    console.error(
+      "Ошибка запуска торговли:",
+      error instanceof Error ? error.message : error,
+    );
+
+    throw error;
+  }
 }
 
 // ======================================================
@@ -1062,9 +1204,7 @@ export async function processTradeCandidates(): Promise<void> {
   } catch (error) {
     console.error(
       "Ошибка обработки кандидатов:",
-      error instanceof Error
-        ? error.message
-        : error,
+      error instanceof Error ? error.message : error,
     );
   } finally {
     processingCandidates = false;
@@ -1078,12 +1218,36 @@ export async function processTradeCandidates(): Promise<void> {
 export function stopTrading(): void {
   active = false;
 
-  if (checkTimer) {
-    clearInterval(checkTimer);
-    checkTimer = null;
+  if (reconcileTimer) {
+    clearInterval(reconcileTimer);
+    reconcileTimer = null;
   }
 
-  console.log(
-    "🔴 Мониторинг торговых позиций остановлен",
-  );
+  if (feeCacheTimer) {
+    clearInterval(feeCacheTimer);
+    feeCacheTimer = null;
+  }
+
+  for (const timer of wsCheckTimers.values()) {
+    clearTimeout(timer);
+  }
+
+  wsCheckTimers.clear();
+
+  for (const [mint, subscriptionId] of wsSubscriptions) {
+    void connection.removeAccountChangeListener(
+      subscriptionId,
+    ).catch((error) => {
+      console.error(
+        `Ошибка отключения подписки ${mint}:`,
+        error,
+      );
+    });
+  }
+
+  wsSubscriptions.clear();
+  pendingCurveUpdates.clear();
+  lastWsCheck.clear();
+
+  console.log("🔴 WebSocket-мониторинг остановлен");
 }

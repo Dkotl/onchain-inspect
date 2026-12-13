@@ -106,10 +106,10 @@ function passesStrategy(analytics: TokenAnalytics): {
 export function filterTokens() {
   const tokens = getPendingTokens.all() as TokenRow[];
 
-  console.log(`\n🔎 Токенов для проверки: ${tokens.length}`);
+  // console.log(`\n🔎 Токенов для проверки: ${tokens.length}`);
 
   if (tokens.length === 0) {
-    console.log("Нет токенов для проверки.");
+    // console.log("Нет токенов для проверки.");
     return;
   }
 
@@ -120,10 +120,10 @@ export function filterTokens() {
   const checkedAt = new Date().toISOString();
 
   for (const token of tokens) {
-    console.log("\n--------------------------------");
-    console.log("Name:", token.name);
-    console.log("Symbol:", token.symbol);
-    console.log("Mint:", token.mint);
+    // console.log("\n--------------------------------");
+    // console.log("Name:", token.name);
+    // console.log("Symbol:", token.symbol);
+    // console.log("Mint:", token.mint);
 
     try {
       const analytics = JSON.parse(token.analytics_json) as TokenAnalytics;
@@ -135,22 +135,22 @@ export function filterTokens() {
 
         passedCount++;
 
-        console.log("✅ ТОКЕН ПРОШЁЛ ФИЛЬТР");
-        console.log("Transactions:", analytics.total_transactions);
-        console.log("Buys:", analytics.total_buys);
-        console.log("Repeat buyers:", analytics.repeat_buyers);
-        console.log("Unique buyers:", analytics.unique_buyers);
+        // console.log("✅ ТОКЕН ПРОШЁЛ ФИЛЬТР");
+        // console.log("Transactions:", analytics.total_transactions);
+        // console.log("Buys:", analytics.total_buys);
+        // console.log("Repeat buyers:", analytics.repeat_buyers);
+        // console.log("Unique buyers:", analytics.unique_buyers);
       } else {
         deleteToken.run(token.mint);
 
         deletedCount++;
 
-        console.log("❌ ТОКЕН НЕ ПРОШЁЛ ФИЛЬТР");
+        // console.log("❌ ТОКЕН НЕ ПРОШЁЛ ФИЛЬТР");
         for (const reason of result.reasons) {
-          console.log(" -", reason);
+          // console.log(" -", reason);
         }
 
-        console.log("🗑 Токен удалён из базы");
+        // console.log("🗑 Токен удалён из базы");
       }
     } catch (error) {
       errorCount++;
@@ -162,11 +162,11 @@ export function filterTokens() {
     }
   }
 
-  console.log("\n================================");
-  console.log("🏁 ПРОВЕРКА ЗАВЕРШЕНА");
-  console.log("Всего обработано:", tokens.length);
-  console.log("Прошли фильтр:", passedCount);
-  console.log("Удалено:", deletedCount);
-  console.log("Ошибки:", errorCount);
-  console.log("================================\n");
+  // console.log("\n================================");
+  // console.log("🏁 ПРОВЕРКА ЗАВЕРШЕНА");
+  // console.log("Всего обработано:", tokens.length);
+  // console.log("Прошли фильтр:", passedCount);
+  // console.log("Удалено:", deletedCount);
+  // console.log("Ошибки:", errorCount);
+  // console.log("================================\n");
 }

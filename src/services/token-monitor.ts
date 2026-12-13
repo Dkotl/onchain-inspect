@@ -55,17 +55,17 @@ async function checkTokens() {
     }[];
 
     if (tokens.length === 0) {
-      console.log("⏳ Нет токенов для проверки");
+      // console.log("⏳ Нет токенов для проверки");
       return;
     }
 
-    console.log(`\n🔎 Токенов в очереди: ${tokens.length}`);
+    // console.log(`\n🔎 Токенов в очереди: ${tokens.length}`);
 
     for (const token of tokens) {
-      console.log("--------------------------------");
-      console.log("Name:", token.name);
-      console.log("Symbol:", token.symbol);
-      console.log("Mint:", token.mint);
+      // console.log("--------------------------------");
+      // console.log("Name:", token.name);
+      // console.log("Symbol:", token.symbol);
+      // console.log("Mint:", token.mint);
 
       try {
         let securityPassed = token.security_status === "passed";
@@ -88,12 +88,12 @@ async function checkTokens() {
 
         saveTokenAnalytics(token.mint, analytics);
 
-        console.log("✅ Аналитика сохранена");
-        console.log("Покупок:", analytics.total_buys);
-        console.log("Продаж:", analytics.total_sells);
-        console.log("Объём BUY:", analytics.buy_volume_sol, "SOL");
-        console.log("Объём SELL:", analytics.sell_volume_sol, "SOL");
-        console.log("Уникальных участников:", analytics.unique_traders);
+        // console.log("✅ Аналитика сохранена");
+        // console.log("Покупок:", analytics.total_buys);
+        // console.log("Продаж:", analytics.total_sells);
+        // console.log("Объём BUY:", analytics.buy_volume_sol, "SOL");
+        // console.log("Объём SELL:", analytics.sell_volume_sol, "SOL");
+        // console.log("Уникальных участников:", analytics.unique_traders);
       } catch (error) {
         console.error(
           `⚠️ Ошибка обработки ${token.mint}:`,
@@ -117,7 +117,7 @@ export function startTokenMonitor({
   filter: boolean;
   trade: boolean;
 }) {
-  console.log("🟢 Мониторинг токенов запущен");
+  // console.log("🟢 Мониторинг токенов запущен");
 
   if (trade) {
     void startTrading();

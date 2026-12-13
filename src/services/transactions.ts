@@ -496,7 +496,7 @@ export async function collectTokenTransactions(mint: string): Promise<{
   trades: NormalizedTrade[];
   creationTime: number;
 }> {
-  console.log(`\n📚 Ищем покупки и продажи: ${mint}`);
+  // console.log(`\n📚 Ищем покупки и продажи: ${mint}`);
 
   const token = getTokenSignature.get(mint) as
     { signature: string | null } | undefined;
@@ -508,8 +508,8 @@ export async function collectTokenTransactions(mint: string): Promise<{
   const creationTime = await getCreationBlockTime(token.signature);
   const endTime = creationTime + 120;
 
-  console.log("Начало:", new Date(creationTime * 1000).toISOString());
-  console.log("Конец:", new Date(endTime * 1000).toISOString());
+  // console.log("Начало:", new Date(creationTime * 1000).toISOString());
+  // console.log("Конец:", new Date(endTime * 1000).toISOString());
 
   const trades: NormalizedTrade[] = [];
   const seenSignatures = new Set<string>();
@@ -553,11 +553,11 @@ export async function collectTokenTransactions(mint: string): Promise<{
         seenSignatures.add(transaction.signature);
         const reason = error instanceof Error ? error.message : String(error);
         skipReasons.set(reason, (skipReasons.get(reason) ?? 0) + 1);
-        console.warn(`⚠️ Пропущена ${transaction.signature}: ${reason}`);
+        // console.warn(`⚠️ Пропущена ${transaction.signature}: ${reason}`);
       }
     }
 
-    console.log(`Страница ${pageNumber}: получено ${transactions.length} операций`);
+    // console.log(`Страница ${pageNumber}: получено ${transactions.length} операций`);
     paginationToken = page.paginationToken;
 
     if (!paginationToken && page.scan?.stoppedOn === "budget") {
@@ -572,22 +572,22 @@ export async function collectTokenTransactions(mint: string): Promise<{
   const solTrades = trades.filter((trade) => trade.quoteCurrency === "SOL");
   const usdcTrades = trades.filter((trade) => trade.quoteCurrency === "USDC");
 
-  console.log("✅ Сбор завершён");
-  console.log(`Получено операций: ${received}`);
-  console.log(`Нормализовано сделок: ${trades.length}`);
-  console.log(`Пропущено операций: ${skipped}`);
-  console.log(`BUY: ${buys.length}; SELL: ${sells.length}`);
-  console.log(`Сделок за SOL: ${solTrades.length}; за USDC: ${usdcTrades.length}`);
+  // console.log("✅ Сбор завершён");
+  // console.log(`Получено операций: ${received}`);
+  // console.log(`Нормализовано сделок: ${trades.length}`);
+  // console.log(`Пропущено операций: ${skipped}`);
+  // console.log(`BUY: ${buys.length}; SELL: ${sells.length}`);
+  // console.log(`Сделок за SOL: ${solTrades.length}; за USDC: ${usdcTrades.length}`);
 
   if (skipReasons.size > 0) {
-    console.log("Причины пропусков:");
+    // console.log("Причины пропусков:");
     for (const [reason, count] of skipReasons) {
-      console.log(`  ${reason}: ${count}`);
+      // console.log(`  ${reason}: ${count}`);
     }
   }
 
   if (scanStoppedOn) {
-    console.log(`Helius scan stoppedOn: ${scanStoppedOn}`);
+    // console.log(`Helius scan stoppedOn: ${scanStoppedOn}`);
   }
 
   return { trades, creationTime };

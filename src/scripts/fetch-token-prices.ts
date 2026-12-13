@@ -689,7 +689,7 @@ function calculateSummary(
 }
 
 async function processToken(token: TokenRow): Promise<void> {
-  console.log(`\n📊 ${token.symbol ?? token.mint} (${token.mint})`);
+  // console.log(`\n📊 ${token.symbol ?? token.mint} (${token.mint})`);
 
   const startTime = Math.floor(
     new Date(token.received_at).getTime() / 1000,
@@ -701,12 +701,12 @@ async function processToken(token: TokenRow): Promise<void> {
 
   const endTime = startTime + HOUR_SECONDS;
 
-  console.log(
-    `Начало: ${new Date(startTime * 1000).toISOString()}`,
-  );
-  console.log(
-    `Конец: ${new Date(endTime * 1000).toISOString()}`,
-  );
+  // console.log(
+  //   `Начало: ${new Date(startTime * 1000).toISOString()}`,
+  // );
+  // console.log(
+  //   `Конец: ${new Date(endTime * 1000).toISOString()}`,
+  // );
 
   const trades: Trade[] = [];
   const seenSignatures = new Set<string>();
@@ -769,9 +769,9 @@ async function processToken(token: TokenRow): Promise<void> {
       trades.push(trade);
     }
 
-    console.log(
-      `Страница ${pageNumber}: получено ${transactions.length} операций`,
-    );
+    // console.log(
+    //   `Страница ${pageNumber}: получено ${transactions.length} операций`,
+    // );
 
     paginationToken = page.paginationToken;
 
@@ -853,13 +853,13 @@ async function processToken(token: TokenRow): Promise<void> {
     token.mint,
   );
 
-  console.log("✅ История сохранена");
-  console.log(`Получено операций: ${received}`);
-  console.log(`Нормализовано сделок: ${trades.length}`);
-  console.log(`Пропущено операций: ${skipped}`);
-  console.log(`BUY: ${buys.length}; SELL: ${sells.length}`);
-  console.log(`Свечей SOL: ${candles.SOL.length}`);
-  console.log(`Свечей USDC: ${candles.USDC.length}`);
+  // console.log("✅ История сохранена");
+  // console.log(`Получено операций: ${received}`);
+  // console.log(`Нормализовано сделок: ${trades.length}`);
+  // console.log(`Пропущено операций: ${skipped}`);
+  // console.log(`BUY: ${buys.length}; SELL: ${sells.length}`);
+  // console.log(`Свечей SOL: ${candles.SOL.length}`);
+  // console.log(`Свечей USDC: ${candles.USDC.length}`);
 }
 
 async function main(): Promise<void> {
@@ -900,10 +900,10 @@ async function main(): Promise<void> {
     }
   }
 
-  console.log("\n========== ИТОГ ==========");
-  console.log(`Сохранено: ${saved}`);
-  console.log(`Ошибок: ${errors}`);
-  console.log("==========================");
+  // console.log("\n========== ИТОГ ==========");
+  // console.log(`Сохранено: ${saved}`);
+  // console.log(`Ошибок: ${errors}`);
+  // console.log("==========================");
 }
 
 main().catch((error) => {
