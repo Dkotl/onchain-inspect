@@ -14,7 +14,7 @@ console.log("🚀 Бот запущен");
 
 connectPumpPortal();
 
-startTokenMonitor({ filter: true });
+startTokenMonitor({ filter: true,trade:true });
 
 process.on("SIGINT", () => {
   console.log("\nОстанавливаем бота...");

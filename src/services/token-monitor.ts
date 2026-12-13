@@ -104,18 +104,27 @@ async function checkTokens() {
   }
 }
 
-export function startTokenMonitor({ filter }: { filter: boolean }) {
+export function startTokenMonitor({
+  filter,
+  trade,
+}: {
+  filter: boolean;
+  trade: boolean;
+}) {
   console.log("🟢 Мониторинг токенов запущен");
 
-  void checkTokens();
-  if (filter) {
-    void filterTokens();
-  }
-  timer = setInterval(() => {
-    void checkTokens();
+  const runCycle = async () => {
+    await checkTokens();
+
     if (filter) {
-      void filterTokens();
+      filterTokens();
     }
+  };
+
+  void runCycle();
+
+  timer = setInterval(() => {
+    void runCycle();
   }, TOKEN_CHECK_INTERVAL_MS);
 }
 
