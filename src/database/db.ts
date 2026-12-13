@@ -1,4 +1,3 @@
-
 import Database from "better-sqlite3";
 import fs from "node:fs";
 import path from "node:path";
@@ -41,8 +40,14 @@ db.exec(`
 
     analytics_json TEXT,
     price_history_json TEXT,
+    strategy_checked_at TEXT,
 
-    strategy_checked_at TEXT
+    position_status TEXT,
+    entry_sol REAL,
+    token_amount_raw TEXT,
+    buy_signature TEXT,
+    sell_signature TEXT,
+    opened_at TEXT
   )
 `);
 

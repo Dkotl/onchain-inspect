@@ -1,14 +1,21 @@
 import { db, saveTokenAnalytics } from "../database/db.js";
 
-import { TOKEN_CHECK_DELAY_MS, TOKEN_CHECK_INTERVAL_MS } from "../config.js";
+import {
+  TOKEN_CHECK_DELAY_MS,
+  TOKEN_CHECK_INTERVAL_MS,
+} from "../config.js";
 
 import { calculateTokenAnalytics } from "./analytics.js";
 import { filterTokens } from "./filter-tokens.js";
 import { checkTokenSecurity } from "./security.js";
 import { collectTokenTransactions } from "./transactions.js";
 
-// Берём токены, которые уже достигли возраста двух минут
-// и ещё не прошли проверку безопасности или не получили аналитику.
+import {
+  startTrading,
+  stopTrading,
+  processTradeCandidates,
+} from "./trading.js";
+
 const getPendingTokens = db.prepare(`
   SELECT mint, name, symbol, received_at, security_status
   FROM tokens
@@ -25,10 +32,11 @@ const getPendingTokens = db.prepare(`
 `);
 
 let timer: NodeJS.Timeout | undefined;
+
 let isChecking = false;
+let isCycleRunning = false;
 
 async function checkTokens() {
-  // Не допускаем параллельного запуска двух циклов.
   if (isChecking) return;
 
   isChecking = true;
@@ -36,7 +44,9 @@ async function checkTokens() {
   try {
     const checkTime = Date.now() - TOKEN_CHECK_DELAY_MS;
 
-    const tokens = getPendingTokens.all(new Date(checkTime).toISOString()) as {
+    const tokens = getPendingTokens.all(
+      new Date(checkTime).toISOString(),
+    ) as {
       mint: string;
       name: string | null;
       symbol: string | null;
@@ -58,27 +68,24 @@ async function checkTokens() {
       console.log("Mint:", token.mint);
 
       try {
-        // Если безопасность уже проверена, повторно не проверяем.
         let securityPassed = token.security_status === "passed";
 
         if (!securityPassed) {
           securityPassed = await checkTokenSecurity(token.mint);
         }
 
-        // Если проверка не пройдена, переходим к следующему токену.
         if (!securityPassed) {
           continue;
         }
 
-        // Получаем сделки за первые две минуты после создания.
-        const { trades, creationTime } = await collectTokenTransactions(
-          token.mint,
+        const { trades, creationTime } =
+          await collectTokenTransactions(token.mint);
+
+        const analytics = calculateTokenAnalytics(
+          trades,
+          creationTime,
         );
 
-        // Рассчитываем аналитические показатели.
-        const analytics = calculateTokenAnalytics(trades, creationTime);
-
-        // Сохраняем только готовый JSON, без сырых транзакций.
         saveTokenAnalytics(token.mint, analytics);
 
         console.log("✅ Аналитика сохранена");
@@ -89,12 +96,11 @@ async function checkTokens() {
         console.log("Уникальных участников:", analytics.unique_traders);
       } catch (error) {
         console.error(
-          `⚠️ Ошибка обработки токена ${token.mint}:`,
+          `⚠️ Ошибка обработки ${token.mint}:`,
           error instanceof Error ? error.message : error,
         );
       }
 
-      // Небольшая пауза между токенами.
       await new Promise((resolve) => setTimeout(resolve, 1000));
     }
   } catch (error) {
@@ -113,11 +119,32 @@ export function startTokenMonitor({
 }) {
   console.log("🟢 Мониторинг токенов запущен");
 
-  const runCycle = async () => {
-    await checkTokens();
+  if (trade) {
+    void startTrading();
+  }
 
-    if (filter) {
-      filterTokens();
+  const runCycle = async () => {
+    if (isCycleRunning) return;
+
+    isCycleRunning = true;
+
+    try {
+      await checkTokens();
+
+      if (filter) {
+        filterTokens();
+      }
+
+      if (trade) {
+        await processTradeCandidates();
+      }
+    } catch (error) {
+      console.error(
+        "Ошибка цикла:",
+        error instanceof Error ? error.message : error,
+      );
+    } finally {
+      isCycleRunning = false;
     }
   };
 
@@ -133,4 +160,6 @@ export function stopTokenMonitor() {
     clearInterval(timer);
     timer = undefined;
   }
+
+  stopTrading();
 }
