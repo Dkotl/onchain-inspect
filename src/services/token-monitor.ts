@@ -1,13 +1,11 @@
 import { db, saveTokenAnalytics } from "../database/db.js";
 
-import {
-  TOKEN_CHECK_DELAY_MS,
-  TOKEN_CHECK_INTERVAL_MS,
-} from "../config.js";
+import { TOKEN_CHECK_DELAY_MS, TOKEN_CHECK_INTERVAL_MS } from "../config.js";
 
+import { calculateTokenAnalytics } from "./analytics.js";
+import { filterTokens } from "./filter-tokens.js";
 import { checkTokenSecurity } from "./security.js";
 import { collectTokenTransactions } from "./transactions.js";
-import { calculateTokenAnalytics } from "./analytics.js";
 
 // Берём токены, которые уже достигли возраста двух минут
 // и ещё не прошли проверку безопасности или не получили аналитику.
@@ -38,9 +36,7 @@ async function checkTokens() {
   try {
     const checkTime = Date.now() - TOKEN_CHECK_DELAY_MS;
 
-    const tokens = getPendingTokens.all(
-      new Date(checkTime).toISOString(),
-    ) as {
+    const tokens = getPendingTokens.all(new Date(checkTime).toISOString()) as {
       mint: string;
       name: string | null;
       symbol: string | null;
@@ -75,14 +71,12 @@ async function checkTokens() {
         }
 
         // Получаем сделки за первые две минуты после создания.
-        const { trades, creationTime } =
-          await collectTokenTransactions(token.mint);
+        const { trades, creationTime } = await collectTokenTransactions(
+          token.mint,
+        );
 
         // Рассчитываем аналитические показатели.
-        const analytics = calculateTokenAnalytics(
-          trades,
-          creationTime,
-        );
+        const analytics = calculateTokenAnalytics(trades, creationTime);
 
         // Сохраняем только готовый JSON, без сырых транзакций.
         saveTokenAnalytics(token.mint, analytics);
@@ -110,13 +104,18 @@ async function checkTokens() {
   }
 }
 
-export function startTokenMonitor() {
+export function startTokenMonitor({ filter }: { filter: boolean }) {
   console.log("🟢 Мониторинг токенов запущен");
 
   void checkTokens();
-
+  if (filter) {
+    void filterTokens();
+  }
   timer = setInterval(() => {
     void checkTokens();
+    if (filter) {
+      void filterTokens();
+    }
   }, TOKEN_CHECK_INTERVAL_MS);
 }
 

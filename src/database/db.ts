@@ -1,3 +1,4 @@
+
 import Database from "better-sqlite3";
 import fs from "node:fs";
 import path from "node:path";
@@ -39,21 +40,16 @@ db.exec(`
     security_checked_at TEXT,
 
     analytics_json TEXT,
-    price_history_json TEXT
+    price_history_json TEXT,
+
+    strategy_checked_at TEXT
   )
 `);
 
-// Безопасное добавление поля для существующей базы.
-const columns = db.prepare("PRAGMA table_info(tokens)").all() as Array<{
-  name: string;
-}>;
-
-if (!columns.some((column) => column.name === "price_history_json")) {
-  db.exec(`
-    ALTER TABLE tokens
-    ADD COLUMN price_history_json TEXT
-  `);
-}
+db.exec(`
+  CREATE INDEX IF NOT EXISTS idx_tokens_strategy_check
+  ON tokens(security_status, strategy_checked_at)
+`);
 
 const insertToken = db.prepare(`
   INSERT OR IGNORE INTO tokens (

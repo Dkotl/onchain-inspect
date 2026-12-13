@@ -7,6 +7,7 @@
   "scripts": {
     "history": "tsx src/scripts/fetch-token-prices.ts",
     "analyze": "tsx src/index.ts",
+    "trade": "tsx src/trade.ts",
     "typecheck": "tsc --noEmit"
   },
   "repository": {
