@@ -5,6 +5,7 @@ import BN from "bn.js";
 import bs58 from "bs58";
 
 import {
+  Commitment,
   Connection,
   Keypair,
   PublicKey,
@@ -41,9 +42,17 @@ import {
   WALLET_PRIVATE_KEY,
 } from "../config.js";
 
+// ======================================================
+// CONFIG
+// ======================================================
+
 const LAMPORTS_PER_SOL = 1_000_000_000;
-const COMMITMENT = "confirmed";
+
+const COMMITMENT: Commitment = "confirmed";
+const FINALIZED: Commitment = "finalized";
+
 const CHECK_INTERVAL_MS = 5_000;
+const RECONCILE_INTERVAL_MS = 15_000;
 
 if (!HELIUS_RPC_URL || !HELIUS_WS_URL) {
   throw new Error("Не указан HELIUS_API_KEY");
@@ -53,7 +62,9 @@ if (!WALLET_PRIVATE_KEY) {
   throw new Error("Не указан WALLET_PRIVATE_KEY");
 }
 
-const wallet = Keypair.fromSecretKey(bs58.decode(WALLET_PRIVATE_KEY));
+const wallet = Keypair.fromSecretKey(
+  bs58.decode(WALLET_PRIVATE_KEY),
+);
 
 const connection = new Connection(HELIUS_RPC_URL, {
   commitment: COMMITMENT,
@@ -61,6 +72,10 @@ const connection = new Connection(HELIUS_RPC_URL, {
 });
 
 const pumpSdk = new OnlinePumpSdk(connection);
+
+// ======================================================
+// TYPES
+// ======================================================
 
 interface Candidate {
   mint: string;
@@ -78,6 +93,48 @@ interface Position {
   buy_signature: string | null;
   sell_signature: string | null;
 }
+
+// ======================================================
+// SLIPPAGE
+// ======================================================
+
+function getSlippageFraction(): number {
+  const fraction = SLIPPAGE > 1
+    ? SLIPPAGE / 100
+    : SLIPPAGE;
+
+  if (
+    !Number.isFinite(fraction) ||
+    fraction < 0 ||
+    fraction >= 1
+  ) {
+    throw new Error(
+      `Некорректный SLIPPAGE: ${SLIPPAGE}`,
+    );
+  }
+
+  return fraction;
+}
+
+function getSdkSlippage(): number {
+  return getSlippageFraction() * 100;
+}
+
+function getMinimumSolOut(amount: BN): BN {
+  const slippage = getSlippageFraction();
+
+  const multiplier = Math.floor(
+    (1 - slippage) * 10_000,
+  );
+
+  return amount
+    .mul(new BN(multiplier))
+    .div(new BN(10_000));
+}
+
+// ======================================================
+// DATABASE
+// ======================================================
 
 const getCandidates = db.prepare(`
   SELECT mint, name, symbol
@@ -149,7 +206,8 @@ const saveSellSignature = db.prepare(`
 
 const restorePosition = db.prepare(`
   UPDATE tokens
-  SET position_status = 'open'
+  SET position_status = 'open',
+      sell_signature = NULL
   WHERE mint = ? AND position_status = 'selling'
 `);
 
@@ -167,11 +225,21 @@ const updateRecoveredPosition = db.prepare(`
   WHERE mint = ? AND position_status = 'buying'
 `);
 
+// ======================================================
+// STATE
+// ======================================================
+
 let active = false;
 let processingCandidates = false;
+let reconciling = false;
+
 let checkTimer: ReturnType<typeof setInterval> | null = null;
 
 const checkingPositions = new Set<string>();
+
+// ======================================================
+// HELPERS
+// ======================================================
 
 function toSol(value: BN): number {
   return value.toNumber() / LAMPORTS_PER_SOL;
@@ -181,45 +249,18 @@ function toBN(value: bigint | string): BN {
   return new BN(value.toString());
 }
 
-async function getTokenBalance(mint: PublicKey): Promise<BN> {
-  const mintInfo = await connection.getAccountInfo(mint, COMMITMENT);
-
-  if (!mintInfo) {
-    throw new Error(`Mint не найден: ${mint.toBase58()}`);
-  }
-
-  const tokenProgram = mintInfo.owner.equals(TOKEN_2022_PROGRAM_ID)
-    ? TOKEN_2022_PROGRAM_ID
-    : TOKEN_PROGRAM_ID;
-
-  const ata = await getAssociatedTokenAddress(
+async function getTokenProgram(
+  mint: PublicKey,
+): Promise<PublicKey> {
+  const info = await connection.getAccountInfo(
     mint,
-    wallet.publicKey,
-    false,
-    tokenProgram,
-  );
-
-  const accountInfo = await connection.getAccountInfo(ata, COMMITMENT);
-
-  if (!accountInfo) {
-    return new BN(0);
-  }
-
-  const account = await getAccount(
-    connection,
-    ata,
     COMMITMENT,
-    tokenProgram,
   );
-
-  return toBN(account.amount);
-}
-
-async function getTokenProgram(mint: PublicKey): Promise<PublicKey> {
-  const info = await connection.getAccountInfo(mint, COMMITMENT);
 
   if (!info) {
-    throw new Error(`Mint не найден: ${mint.toBase58()}`);
+    throw new Error(
+      `Mint не найден: ${mint.toBase58()}`,
+    );
   }
 
   if (
@@ -232,15 +273,70 @@ async function getTokenProgram(mint: PublicKey): Promise<PublicKey> {
   return info.owner;
 }
 
+async function getTokenBalance(
+  mint: PublicKey,
+  commitment: Commitment = COMMITMENT,
+): Promise<BN> {
+  const mintInfo = await connection.getAccountInfo(
+    mint,
+    commitment,
+  );
+
+  if (!mintInfo) {
+    throw new Error(
+      `Mint не найден: ${mint.toBase58()}`,
+    );
+  }
+
+  const tokenProgram = mintInfo.owner.equals(
+    TOKEN_2022_PROGRAM_ID,
+  )
+    ? TOKEN_2022_PROGRAM_ID
+    : TOKEN_PROGRAM_ID;
+
+  const ata = await getAssociatedTokenAddress(
+    mint,
+    wallet.publicKey,
+    false,
+    tokenProgram,
+  );
+
+  const accountInfo = await connection.getAccountInfo(
+    ata,
+    commitment,
+  );
+
+  if (!accountInfo) {
+    return new BN(0);
+  }
+
+  const account = await getAccount(
+    connection,
+    ata,
+    commitment,
+    tokenProgram,
+  );
+
+  return toBN(account.amount);
+}
+
+// ======================================================
+// TRANSACTION
+// ======================================================
+
 async function sendInstructions(
   instructions: TransactionInstruction[],
   onSubmitted: (signature: string) => void,
 ): Promise<string> {
   if (!instructions.length) {
-    throw new Error("Pump SDK не вернул инструкции");
+    throw new Error(
+      "Pump SDK не вернул инструкции",
+    );
   }
 
-  const latest = await connection.getLatestBlockhash(COMMITMENT);
+  const latest = await connection.getLatestBlockhash(
+    COMMITMENT,
+  );
 
   const message = new TransactionMessage({
     payerKey: wallet.publicKey,
@@ -252,13 +348,22 @@ async function sendInstructions(
 
   tx.sign([wallet]);
 
-  const signature = await connection.sendTransaction(tx, {
-    skipPreflight: false,
-    preflightCommitment: COMMITMENT,
-    maxRetries: 3,
-  });
+  const signature = await connection.sendTransaction(
+    tx,
+    {
+      skipPreflight: false,
+      preflightCommitment: COMMITMENT,
+      maxRetries: 3,
+    },
+  );
+
+  // Сохраняем подпись сразу после отправки.
+  // Если дальнейшая проверка прервётся,
+  // позиция останется доступной для сверки.
 
   onSubmitted(signature);
+
+  console.log("📨 Транзакция отправлена:", signature);
 
   const confirmation = await connection.confirmTransaction(
     {
@@ -266,29 +371,41 @@ async function sendInstructions(
       blockhash: latest.blockhash,
       lastValidBlockHeight: latest.lastValidBlockHeight,
     },
-    COMMITMENT,
+    FINALIZED,
   );
 
   if (confirmation.value.err) {
     throw new Error(
-      `Транзакция завершилась ошибкой: ${JSON.stringify(
-        confirmation.value.err,
-      )}`,
+      `Транзакция завершилась ошибкой: ${
+        JSON.stringify(confirmation.value.err)
+      }`,
     );
   }
 
   return signature;
 }
 
-async function buyToken(token: Candidate): Promise<void> {
-  const reservation = reserveBuy.run(BUY_AMOUNT_SOL, token.mint);
+// ======================================================
+// BUY
+// ======================================================
+
+async function buyToken(
+  token: Candidate,
+): Promise<void> {
+  const reservation = reserveBuy.run(
+    BUY_AMOUNT_SOL,
+    token.mint,
+  );
 
   if (!reservation.changes) return;
 
-  console.log(`\n🟢 BUY ${token.symbol ?? token.mint}`);
+  console.log(
+    `\n🟢 BUY ${token.symbol ?? token.mint}`,
+  );
 
   try {
     const mint = new PublicKey(token.mint);
+
     const tokenProgram = await getTokenProgram(mint);
 
     const before = await getTokenBalance(mint);
@@ -296,7 +413,11 @@ async function buyToken(token: Candidate): Promise<void> {
     const [global, feeConfig, state] = await Promise.all([
       pumpSdk.fetchGlobal(),
       pumpSdk.fetchFeeConfig(),
-      pumpSdk.fetchBuyState(mint, wallet.publicKey, tokenProgram),
+      pumpSdk.fetchBuyState(
+        mint,
+        wallet.publicKey,
+        tokenProgram,
+      ),
     ]);
 
     if (state.bondingCurve.complete) {
@@ -306,7 +427,9 @@ async function buyToken(token: Candidate): Promise<void> {
     }
 
     const solAmount = new BN(
-      Math.round(BUY_AMOUNT_SOL * LAMPORTS_PER_SOL),
+      Math.round(
+        BUY_AMOUNT_SOL * LAMPORTS_PER_SOL,
+      ),
     );
 
     const amount = getBuyTokenAmountFromSolAmount({
@@ -318,18 +441,21 @@ async function buyToken(token: Candidate): Promise<void> {
       quoteMint: NATIVE_MINT,
     });
 
-    const instructions = await PUMP_SDK.buyV2Instructions({
-      global,
-      bondingCurveAccountInfo: state.bondingCurveAccountInfo,
-      bondingCurve: state.bondingCurve,
-      associatedUserAccountInfo: state.associatedUserAccountInfo,
-      mint,
-      user: wallet.publicKey,
-      amount,
-      quoteAmount: solAmount,
-      slippage: SLIPPAGE * 100,
-      tokenProgram,
-    });
+    const instructions =
+      await PUMP_SDK.buyV2Instructions({
+        global,
+        bondingCurveAccountInfo:
+          state.bondingCurveAccountInfo,
+        bondingCurve: state.bondingCurve,
+        associatedUserAccountInfo:
+          state.associatedUserAccountInfo,
+        mint,
+        user: wallet.publicKey,
+        amount,
+        quoteAmount: solAmount,
+        slippage: getSdkSlippage(),
+        tokenProgram,
+      });
 
     const signature = await sendInstructions(
       instructions,
@@ -338,7 +464,11 @@ async function buyToken(token: Candidate): Promise<void> {
       },
     );
 
-    const after = await getTokenBalance(mint);
+    const after = await getTokenBalance(
+      mint,
+      FINALIZED,
+    );
+
     const received = after.sub(before);
 
     if (received.lte(new BN(0))) {
@@ -355,15 +485,22 @@ async function buyToken(token: Candidate): Promise<void> {
     );
 
     console.log("✅ BUY подтверждён:", signature);
-    console.log("Получено токенов:", received.toString());
+    console.log(
+      "Получено токенов:",
+      received.toString(),
+    );
   } catch (error) {
     console.error(
       `❌ BUY ${token.mint}:`,
-      error instanceof Error ? error.message : error,
+      error instanceof Error
+        ? error.message
+        : error,
     );
 
     const row = db
-      .prepare(`SELECT buy_signature FROM tokens WHERE mint = ?`)
+      .prepare(
+        `SELECT buy_signature FROM tokens WHERE mint = ?`,
+      )
       .get(token.mint) as
       | { buy_signature: string | null }
       | undefined;
@@ -378,6 +515,10 @@ async function buyToken(token: Candidate): Promise<void> {
   }
 }
 
+// ======================================================
+// SELL QUOTE
+// ======================================================
+
 async function getSellQuote(
   mint: PublicKey,
   amount: BN,
@@ -387,12 +528,16 @@ async function getSellQuote(
   const [global, feeConfig, state] = await Promise.all([
     pumpSdk.fetchGlobal(),
     pumpSdk.fetchFeeConfig(),
-    pumpSdk.fetchSellState(mint, wallet.publicKey, tokenProgram),
+    pumpSdk.fetchSellState(
+      mint,
+      wallet.publicKey,
+      tokenProgram,
+    ),
   ]);
 
   if (state.bondingCurve.complete) {
     throw new Error(
-      "Токен мигрировал в PumpSwap. Bonding curve больше не подходит для продажи.",
+      "Токен мигрировал в PumpSwap. Продажа через bonding curve невозможна.",
     );
   }
 
@@ -405,14 +550,26 @@ async function getSellQuote(
   });
 }
 
-async function sellPosition(position: Position): Promise<void> {
-  if (!reserveSell.run(position.mint).changes) return;
+// ======================================================
+// SELL
+// ======================================================
 
-  console.log(`\n🔴 SELL ${position.symbol ?? position.mint}`);
+async function sellPosition(
+  position: Position,
+): Promise<void> {
+  if (!reserveSell.run(position.mint).changes) {
+    return;
+  }
+
+  console.log(
+    `\n🔴 SELL ${position.symbol ?? position.mint}`,
+  );
 
   try {
     const mint = new PublicKey(position.mint);
+
     const tokenProgram = await getTokenProgram(mint);
+
     const balance = await getTokenBalance(mint);
 
     if (balance.lte(new BN(0))) {
@@ -424,7 +581,11 @@ async function sellPosition(position: Position): Promise<void> {
     const [global, feeConfig, state] = await Promise.all([
       pumpSdk.fetchGlobal(),
       pumpSdk.fetchFeeConfig(),
-      pumpSdk.fetchSellState(mint, wallet.publicKey, tokenProgram),
+      pumpSdk.fetchSellState(
+        mint,
+        wallet.publicKey,
+        tokenProgram,
+      ),
     ]);
 
     if (state.bondingCurve.complete) {
@@ -441,17 +602,46 @@ async function sellPosition(position: Position): Promise<void> {
       amount: balance,
     });
 
-    const instructions = await PUMP_SDK.sellV2Instructions({
-      global,
-      bondingCurveAccountInfo: state.bondingCurveAccountInfo,
-      bondingCurve: state.bondingCurve,
-      mint,
-      user: wallet.publicKey,
-      amount: balance,
-      quoteAmount: solAmount,
-      slippage: SLIPPAGE * 100,
-      tokenProgram,
-    });
+    // Минимально допустимый выход SOL
+    // с учётом заданного проскальзывания.
+
+    const minSolOut = getMinimumSolOut(solAmount);
+
+    console.log(
+      "Расчётный выход SOL:",
+      toSol(solAmount),
+    );
+
+    console.log(
+      "Минимальный выход SOL:",
+      toSol(minSolOut),
+    );
+
+    console.log(
+      "Slippage:",
+      getSlippageFraction() * 100,
+      "%",
+    );
+
+    const instructions =
+      await PUMP_SDK.sellV2Instructions({
+        global,
+        bondingCurveAccountInfo:
+          state.bondingCurveAccountInfo,
+        bondingCurve: state.bondingCurve,
+        mint,
+        user: wallet.publicKey,
+        amount: balance,
+
+        // ВАЖНО:
+        // Передаём минимальный выход после slippage,
+        // а не полный расчётный solAmount.
+
+        quoteAmount: minSolOut,
+
+        slippage: getSdkSlippage(),
+        tokenProgram,
+      });
 
     const signature = await sendInstructions(
       instructions,
@@ -460,45 +650,68 @@ async function sellPosition(position: Position): Promise<void> {
       },
     );
 
-    const balanceAfter = await getTokenBalance(mint);
+    // После finalized проверяем фактический баланс
+    // через finalized RPC state.
+
+    const balanceAfter = await getTokenBalance(
+      mint,
+      FINALIZED,
+    );
 
     if (balanceAfter.gt(new BN(0))) {
       throw new Error(
-        `После SELL остался баланс ${balanceAfter.toString()}. Строка сохранена.`,
+        `SELL подтверждён, но остался баланс ${balanceAfter.toString()}. Позиция сохранена для сверки.`,
       );
     }
 
     deleteSoldPosition.run(position.mint);
 
     console.log("✅ SELL подтверждён:", signature);
+    console.log("Позиция полностью продана");
     console.log("Позиция удалена из БД");
   } catch (error) {
     console.error(
       `❌ SELL ${position.mint}:`,
-      error instanceof Error ? error.message : error,
+      error instanceof Error
+        ? error.message
+        : error,
     );
 
     const row = db
-      .prepare(`SELECT sell_signature FROM tokens WHERE mint = ?`)
+      .prepare(
+        `SELECT sell_signature FROM tokens WHERE mint = ?`,
+      )
       .get(position.mint) as
       | { sell_signature: string | null }
       | undefined;
 
     if (!row?.sell_signature) {
       restorePosition.run(position.mint);
+
       console.warn(
-        "SELL не был отправлен. Позиция возвращена в open.",
+        "SELL не отправлен. Позиция возвращена в open.",
       );
     } else {
       console.warn(
-        "Подпись SELL сохранена. Оставляем selling для последующей сверки.",
+        "Подпись SELL сохранена. Оставляем selling для сверки.",
       );
     }
   }
 }
 
-async function checkPosition(mintString: string): Promise<void> {
-  if (!active || checkingPositions.has(mintString)) return;
+// ======================================================
+// POSITION MONITORING
+// ======================================================
+
+async function checkPosition(
+  mintString: string,
+): Promise<void> {
+  if (
+    !active ||
+    checkingPositions.has(mintString)
+  ) {
+    return;
+  }
 
   checkingPositions.add(mintString);
 
@@ -514,9 +727,12 @@ async function checkPosition(mintString: string): Promise<void> {
       )
       .get(mintString) as Position | undefined;
 
-    if (!position || !position.entry_sol) return;
+    if (!position || !position.entry_sol) {
+      return;
+    }
 
     const mint = new PublicKey(mintString);
+
     const balance = await getTokenBalance(mint);
 
     if (balance.lte(new BN(0))) {
@@ -524,10 +740,15 @@ async function checkPosition(mintString: string): Promise<void> {
         "⚠️ Нулевой баланс открытой позиции:",
         mintString,
       );
+
       return;
     }
 
-    const solOut = await getSellQuote(mint, balance);
+    const solOut = await getSellQuote(
+      mint,
+      balance,
+    );
+
     const currentValue = toSol(solOut);
 
     const pnl =
@@ -539,127 +760,194 @@ async function checkPosition(mintString: string): Promise<void> {
 
     if (pnl >= TAKE_PROFIT_PERCENT) {
       console.log("🎯 TAKE PROFIT");
+
       await sellPosition(position);
     } else if (pnl <= -STOP_LOSS_PERCENT) {
       console.log("🛑 STOP LOSS");
+
       await sellPosition(position);
     }
   } catch (error) {
     console.error(
       `Ошибка проверки позиции ${mintString}:`,
-      error instanceof Error ? error.message : error,
+      error instanceof Error
+        ? error.message
+        : error,
     );
   } finally {
     checkingPositions.delete(mintString);
   }
 }
 
+// ======================================================
+// RECONCILIATION
+// ======================================================
+
 async function reconcilePendingPositions(): Promise<void> {
-  const positions = getPositions.all() as Position[];
+  if (reconciling) return;
 
-  for (const position of positions) {
-    if (position.position_status === "open") continue;
+  reconciling = true;
 
-    try {
-      const signature =
-        position.position_status === "selling"
+  try {
+    const positions = getPositions.all() as Position[];
+
+    for (const position of positions) {
+      if (!active) break;
+
+      if (position.position_status === "open") {
+        continue;
+      }
+
+      try {
+        const isSelling =
+          position.position_status === "selling";
+
+        const signature = isSelling
           ? position.sell_signature
           : position.buy_signature;
 
-      if (!signature) {
-        if (position.position_status === "buying") {
-          const balance = await getTokenBalance(
-            new PublicKey(position.mint),
+        // Нет подписи: транзакция не была отправлена
+        // либо подпись не успела сохраниться.
+
+        if (!signature) {
+          if (isSelling) {
+            restorePosition.run(position.mint);
+          } else {
+            const balance = await getTokenBalance(
+              new PublicKey(position.mint),
+              FINALIZED,
+            );
+
+            if (balance.gt(new BN(0))) {
+              updateRecoveredPosition.run(
+                BUY_AMOUNT_SOL,
+                balance.toString(),
+                new Date().toISOString(),
+                position.mint,
+              );
+            } else {
+              resetBuy.run(position.mint);
+            }
+          }
+
+          continue;
+        }
+
+        const result =
+          await connection.getSignatureStatuses(
+            [signature],
+            {
+              searchTransactionHistory: true,
+            },
           );
 
-          if (balance.gt(new BN(0))) {
-            updateRecoveredPosition.run(
-              BUY_AMOUNT_SOL,
-              balance.toString(),
-              new Date().toISOString(),
-              position.mint,
-            );
+        const status = result.value[0];
+
+        // RPC ещё не нашёл транзакцию.
+        // Ничего не меняем, ждём следующей сверки.
+
+        if (!status) {
+          continue;
+        }
+
+        // Транзакция завершилась ошибкой.
+
+        if (status.err) {
+          console.error(
+            `Транзакция ${signature} завершилась ошибкой:`,
+            JSON.stringify(status.err),
+          );
+
+          if (isSelling) {
+            restorePosition.run(position.mint);
           } else {
             resetBuy.run(position.mint);
           }
-        } else if (position.position_status === "selling") {
-          restorePosition.run(position.mint);
+
+          continue;
         }
 
-        continue;
-      }
+        // Не принимаем confirmed за окончательный результат.
+        // Ждём finalized.
 
-      const result = await connection.getSignatureStatuses(
-        [signature],
-        { searchTransactionHistory: true },
-      );
+        if (
+          status.confirmationStatus !== "finalized"
+        ) {
+          continue;
+        }
 
-      const status = result.value[0];
+        const balance = await getTokenBalance(
+          new PublicKey(position.mint),
+          FINALIZED,
+        );
 
-      if (!status) continue;
+        if (isSelling) {
+          if (balance.isZero()) {
+            deleteSoldPosition.run(position.mint);
 
-      if (status.err) {
-        if (position.position_status === "selling") {
-          restorePosition.run(position.mint);
+            console.log(
+              "✅ Продажа подтверждена, позиция удалена:",
+              position.mint,
+            );
+          } else {
+            // Продажа подтверждена, но токены остались.
+            // Возвращаем остаток в open для повторной оценки.
+
+            restorePosition.run(position.mint);
+
+            console.warn(
+              "SELL finalized, но токены остались. Позиция возвращена в open:",
+              position.mint,
+              "Остаток:",
+              balance.toString(),
+            );
+          }
+
+          continue;
+        }
+
+        // Восстановление BUY.
+
+        if (balance.gt(new BN(0))) {
+          updateRecoveredPosition.run(
+            BUY_AMOUNT_SOL,
+            balance.toString(),
+            new Date().toISOString(),
+            position.mint,
+          );
+
+          console.log(
+            "✅ Покупка восстановлена:",
+            position.mint,
+          );
         } else {
           resetBuy.run(position.mint);
-        }
 
-        continue;
-      }
-
-      if (
-        status.confirmationStatus !== "confirmed" &&
-        status.confirmationStatus !== "finalized"
-      ) {
-        continue;
-      }
-
-      const balance = await getTokenBalance(
-        new PublicKey(position.mint),
-      );
-
-      if (position.position_status === "selling") {
-        if (balance.isZero()) {
-          deleteSoldPosition.run(position.mint);
-          console.log(
-            "✅ Восстановлена продажа:",
-            position.mint,
-          );
-        } else {
-          restorePosition.run(position.mint);
           console.warn(
-            "SELL подтверждён, остаток токенов есть:",
+            "BUY finalized, но токены не обнаружены:",
             position.mint,
           );
         }
+      } catch (error) {
+        // При ошибке RPC или неизвестном статусе
+        // ничего не удаляем и не меняем.
 
-        continue;
-      }
-
-      if (balance.gt(new BN(0))) {
-        updateRecoveredPosition.run(
-          BUY_AMOUNT_SOL,
-          balance.toString(),
-          new Date().toISOString(),
-          position.mint,
+        console.error(
+          `Ошибка сверки ${position.mint}:`,
+          error instanceof Error
+            ? error.message
+            : error,
         );
-
-        console.log(
-          "✅ Восстановлена покупка:",
-          position.mint,
-        );
-      } else {
-        resetBuy.run(position.mint);
       }
-    } catch (error) {
-      console.error(
-        `Ошибка сверки ${position.mint}:`,
-        error instanceof Error ? error.message : error,
-      );
     }
+  } finally {
+    reconciling = false;
   }
 }
+
+// ======================================================
+// START
+// ======================================================
 
 export async function startTrading(): Promise<void> {
   if (active) return;
@@ -667,12 +955,36 @@ export async function startTrading(): Promise<void> {
   active = true;
 
   console.log("\n🚀 ТОРГОВЛЯ ЗАПУЩЕНА");
-  console.log("Wallet:", wallet.publicKey.toBase58());
+
+  console.log(
+    "Wallet:",
+    wallet.publicKey.toBase58(),
+  );
+
   console.log("BUY:", BUY_AMOUNT_SOL, "SOL");
-  console.log("TP:", TAKE_PROFIT_PERCENT, "%");
-  console.log("SL:", STOP_LOSS_PERCENT, "%");
-  console.log("Slippage:", SLIPPAGE * 100, "%");
-  console.log("Max positions:", MAX_OPEN_POSITIONS);
+
+  console.log(
+    "TP:",
+    TAKE_PROFIT_PERCENT,
+    "%",
+  );
+
+  console.log(
+    "SL:",
+    STOP_LOSS_PERCENT,
+    "%",
+  );
+
+  console.log(
+    "Slippage:",
+    getSlippageFraction() * 100,
+    "%",
+  );
+
+  console.log(
+    "Max positions:",
+    MAX_OPEN_POSITIONS,
+  );
 
   await reconcilePendingPositions();
 
@@ -680,6 +992,12 @@ export async function startTrading(): Promise<void> {
     if (!active) return;
 
     void (async () => {
+      // Сначала сверяем незавершённые транзакции.
+
+      await reconcilePendingPositions();
+
+      if (!active) return;
+
       const positions = getPositions.all() as Position[];
 
       for (const position of positions) {
@@ -691,43 +1009,71 @@ export async function startTrading(): Promise<void> {
       }
     })();
   }, CHECK_INTERVAL_MS);
+
+  console.log("✅ Мониторинг позиций активен");
 }
 
+// ======================================================
+// PROCESS CANDIDATES
+// ======================================================
+
 export async function processTradeCandidates(): Promise<void> {
-  if (!active || processingCandidates) return;
+  if (!active || processingCandidates) {
+    return;
+  }
 
   processingCandidates = true;
 
   try {
-    const count = countPositions.get() as { count: number };
-    let available = MAX_OPEN_POSITIONS - count.count;
+    const count = countPositions.get() as {
+      count: number;
+    };
+
+    let available =
+      MAX_OPEN_POSITIONS - count.count;
 
     if (available <= 0) return;
 
-    const candidates = getCandidates.all() as Candidate[];
+    const candidates =
+      getCandidates.all() as Candidate[];
 
     for (const candidate of candidates) {
-      if (!active || available <= 0) break;
+      if (!active || available <= 0) {
+        break;
+      }
 
-      const current = countPositions.get() as { count: number };
+      const current = countPositions.get() as {
+        count: number;
+      };
 
-      if (current.count >= MAX_OPEN_POSITIONS) break;
+      if (current.count >= MAX_OPEN_POSITIONS) {
+        break;
+      }
 
       await buyToken(candidate);
 
-      const updated = countPositions.get() as { count: number };
+      const updated = countPositions.get() as {
+        count: number;
+      };
 
-      available = MAX_OPEN_POSITIONS - updated.count;
+      available =
+        MAX_OPEN_POSITIONS - updated.count;
     }
   } catch (error) {
     console.error(
       "Ошибка обработки кандидатов:",
-      error instanceof Error ? error.message : error,
+      error instanceof Error
+        ? error.message
+        : error,
     );
   } finally {
     processingCandidates = false;
   }
 }
+
+// ======================================================
+// STOP
+// ======================================================
 
 export function stopTrading(): void {
   active = false;
