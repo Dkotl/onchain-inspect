@@ -1,3 +1,4 @@
+
 import Database from "better-sqlite3";
 import fs from "node:fs";
 import path from "node:path";
@@ -9,11 +10,18 @@ const dataDir = path.resolve(DB_DIR);
 
 fs.mkdirSync(dataDir, { recursive: true });
 
-const db: Database.Database = new Database(path.join(dataDir, DB_FILE));
+const db: Database.Database = new Database(
+  path.join(dataDir, DB_FILE),
+);
 
 export { db };
 
 db.pragma("journal_mode = WAL");
+db.pragma("foreign_keys = ON");
+
+// ======================================================
+// TOKENS
+// ======================================================
 
 db.exec(`
   CREATE TABLE IF NOT EXISTS tokens (
@@ -41,14 +49,7 @@ db.exec(`
 
     analytics_json TEXT,
     price_history_json TEXT,
-    strategy_checked_at TEXT,
-
-    position_status TEXT,
-    entry_sol REAL,
-    token_amount_raw TEXT,
-    buy_signature TEXT,
-    sell_signature TEXT,
-    opened_at TEXT
+    strategy_checked_at TEXT
   )
 `);
 
@@ -56,6 +57,82 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_tokens_strategy_check
   ON tokens(security_status, strategy_checked_at)
 `);
+
+// ======================================================
+// TRADING POSITIONS
+// ======================================================
+
+db.exec(`
+  CREATE TABLE IF NOT EXISTS trading_positions (
+    mint TEXT PRIMARY KEY,
+
+    status TEXT NOT NULL,
+
+    entry_sol REAL NOT NULL,
+
+    token_amount_raw TEXT,
+
+    buy_signature TEXT,
+    buy_blockhash TEXT,
+    buy_last_valid_block_height INTEGER,
+    buy_balance_before_raw TEXT,
+
+    sell_signature TEXT,
+    sell_blockhash TEXT,
+    sell_last_valid_block_height INTEGER,
+
+    opened_at TEXT,
+
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+
+    FOREIGN KEY (mint) REFERENCES tokens(mint)
+      ON DELETE CASCADE
+  )
+`);
+
+db.exec(`
+  CREATE INDEX IF NOT EXISTS idx_trading_positions_status
+  ON trading_positions(status)
+`);
+
+// ======================================================
+// TOKEN TRANSACTION HISTORY
+// ======================================================
+
+db.exec(`
+  CREATE TABLE IF NOT EXISTS token_transaction_history (
+    mint TEXT PRIMARY KEY,
+
+    creation_time INTEGER NOT NULL,
+    trades_json TEXT NOT NULL,
+    trades_count INTEGER NOT NULL,
+    collected_at TEXT NOT NULL,
+
+    FOREIGN KEY (mint) REFERENCES tokens(mint)
+      ON DELETE CASCADE
+  )
+`);
+
+const upsertTokenTransactionHistory = db.prepare(`
+  INSERT INTO token_transaction_history (
+    mint,
+    creation_time,
+    trades_json,
+    trades_count,
+    collected_at
+  ) VALUES (?, ?, ?, ?, ?)
+
+  ON CONFLICT(mint) DO UPDATE SET
+    creation_time = excluded.creation_time,
+    trades_json = excluded.trades_json,
+    trades_count = excluded.trades_count,
+    collected_at = excluded.collected_at
+`);
+
+// ======================================================
+// INSERT TOKEN
+// ======================================================
 
 const insertToken = db.prepare(`
   INSERT OR IGNORE INTO tokens (
@@ -97,25 +174,6 @@ const insertToken = db.prepare(`
   )
 `);
 
-const updateAnalytics = db.prepare(`
-  UPDATE tokens
-  SET analytics_json = ?
-  WHERE mint = ?
-`);
-
-const selectTokensWithoutPrice = db.prepare(`
-  SELECT mint, signature, name, symbol
-  FROM tokens
-  WHERE price_history_json IS NULL
-  ORDER BY received_at ASC
-`);
-
-const updatePriceHistory = db.prepare(`
-  UPDATE tokens
-  SET price_history_json = ?
-  WHERE mint = ?
-`);
-
 export function saveToken(data: any) {
   const receivedAt = new Date().toISOString();
 
@@ -130,11 +188,15 @@ export function saveToken(data: any) {
     sol_amount: data.solAmount ?? null,
     market_cap_sol: data.marketCapSol ?? null,
     bonding_curve_key: data.bondingCurveKey ?? null,
-    v_tokens_in_bonding_curve: data.vTokensInBondingCurve ?? null,
-    v_sol_in_bonding_curve: data.vSolInBondingCurve ?? null,
+    v_tokens_in_bonding_curve:
+      data.vTokensInBondingCurve ?? null,
+    v_sol_in_bonding_curve:
+      data.vSolInBondingCurve ?? null,
     uri: data.uri ?? null,
     is_mayhem_mode:
-      data.is_mayhem_mode == null ? null : Number(data.is_mayhem_mode),
+      data.is_mayhem_mode == null
+        ? null
+        : Number(data.is_mayhem_mode),
     pool: data.pool ?? null,
     received_at: receivedAt,
     raw_json: JSON.stringify(data),
@@ -143,13 +205,48 @@ export function saveToken(data: any) {
   return result.changes > 0;
 }
 
-export function saveTokenAnalytics(mint: string, analytics: unknown) {
-  const result = updateAnalytics.run(JSON.stringify(analytics), mint);
+// ======================================================
+// ANALYTICS
+// ======================================================
+
+const updateAnalytics = db.prepare(`
+  UPDATE tokens
+  SET analytics_json = ?
+  WHERE mint = ?
+`);
+
+export function saveTokenAnalytics(
+  mint: string,
+  analytics: unknown,
+) {
+  const result = updateAnalytics.run(
+    JSON.stringify(analytics),
+    mint,
+  );
 
   if (result.changes === 0) {
-    throw new Error(`Не удалось сохранить аналитику токена ${mint}`);
+    throw new Error(
+      `Не удалось сохранить аналитику токена ${mint}`,
+    );
   }
 }
+
+// ======================================================
+// PRICE HISTORY
+// ======================================================
+
+const selectTokensWithoutPrice = db.prepare(`
+  SELECT mint, signature, name, symbol
+  FROM tokens
+  WHERE price_history_json IS NULL
+  ORDER BY received_at ASC
+`);
+
+const updatePriceHistory = db.prepare(`
+  UPDATE tokens
+  SET price_history_json = ?
+  WHERE mint = ?
+`);
 
 export interface TokenWithoutPrice {
   mint: string;
@@ -162,40 +259,25 @@ export function getTokensWithoutPrice(): TokenWithoutPrice[] {
   return selectTokensWithoutPrice.all() as TokenWithoutPrice[];
 }
 
-export function saveTokenPriceHistory(mint: string, priceHistory: unknown) {
-  const result = updatePriceHistory.run(JSON.stringify(priceHistory), mint);
+export function saveTokenPriceHistory(
+  mint: string,
+  priceHistory: unknown,
+) {
+  const result = updatePriceHistory.run(
+    JSON.stringify(priceHistory),
+    mint,
+  );
 
   if (result.changes === 0) {
-    throw new Error(`Не удалось сохранить ценовую историю токена ${mint}`);
+    throw new Error(
+      `Не удалось сохранить ценовую историю токена ${mint}`,
+    );
   }
 }
-db.exec(`
-  CREATE TABLE IF NOT EXISTS token_transaction_history (
-    mint TEXT PRIMARY KEY,
-    creation_time INTEGER NOT NULL,
-    trades_json TEXT NOT NULL,
-    trades_count INTEGER NOT NULL,
-    collected_at TEXT NOT NULL,
 
-    FOREIGN KEY (mint) REFERENCES tokens(mint)
-  )
-`);
-
-const upsertTokenTransactionHistory = db.prepare(`
-  INSERT INTO token_transaction_history (
-    mint,
-    creation_time,
-    trades_json,
-    trades_count,
-    collected_at
-  ) VALUES (?, ?, ?, ?, ?)
-
-  ON CONFLICT(mint) DO UPDATE SET
-    creation_time = excluded.creation_time,
-    trades_json = excluded.trades_json,
-    trades_count = excluded.trades_count,
-    collected_at = excluded.collected_at
-`);
+// ======================================================
+// TRANSACTION HISTORY
+// ======================================================
 
 export function saveTokenTransactionHistory(
   mint: string,
