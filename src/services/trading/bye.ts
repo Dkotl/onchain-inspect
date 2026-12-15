@@ -173,17 +173,27 @@ export async function buyToken(token: Candidate): Promise<void> {
     console.log("SOL:", BUY_AMOUNT_SOL);
     console.log("Signature:", signature);
   } catch (error) {
-    console.error(
-      `❌ Ошибка BUY ${token.mint}:`,
-      error instanceof Error ? error.message : error,
-    );
+    const message = error instanceof Error ? error.message : String(error);
+
+    const isSlippageError =
+      message.includes("TooMuchSolRequired") ||
+      message.includes("Error Number: 6002") ||
+      message.includes("0x1772");
+
+    if (isSlippageError && !signature) {
+      console.warn(
+        `⏭️ BUY пропущен: недостаточный slippage (${token.symbol ?? token.mint})`,
+      );
+
+      resetBuy.run(token.mint);
+      return;
+    }
+
+    console.error(`❌ Ошибка BUY ${token.mint}:`, message);
 
     if (!signature) {
-      // Транзакция ещё не отправлялась.
       resetBuy.run(token.mint);
     } else {
-      // Подпись существует: результат может быть неизвестен.
-      // Оставляем buying для ручной проверки.
       console.warn(
         "⚠️ Транзакция отправлена. Статус buying сохранён для проверки.",
       );

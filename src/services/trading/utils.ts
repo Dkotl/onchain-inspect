@@ -44,6 +44,13 @@ export async function getTokenBalance(mint: PublicKey): Promise<BN> {
     tokenProgram,
   );
 
+  const ataInfo = await connection.getAccountInfo(ata, COMMITMENT);
+
+  // ATA ещё не создан — баланс равен нулю
+  if (!ataInfo) {
+    return new BN(0);
+  }
+
   const balance = await connection.getTokenAccountBalance(ata, COMMITMENT);
 
   return new BN(balance.value.amount);
