@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 import { DB_DIR, DB_FILE } from "../config.js";
+import { NormalizedTrade } from "../services/analytics.js";
 
 const dataDir = path.resolve(DB_DIR);
 
@@ -167,4 +168,45 @@ export function saveTokenPriceHistory(mint: string, priceHistory: unknown) {
   if (result.changes === 0) {
     throw new Error(`Не удалось сохранить ценовую историю токена ${mint}`);
   }
+}
+db.exec(`
+  CREATE TABLE IF NOT EXISTS token_transaction_history (
+    mint TEXT PRIMARY KEY,
+    creation_time INTEGER NOT NULL,
+    trades_json TEXT NOT NULL,
+    trades_count INTEGER NOT NULL,
+    collected_at TEXT NOT NULL,
+
+    FOREIGN KEY (mint) REFERENCES tokens(mint)
+  )
+`);
+
+const upsertTokenTransactionHistory = db.prepare(`
+  INSERT INTO token_transaction_history (
+    mint,
+    creation_time,
+    trades_json,
+    trades_count,
+    collected_at
+  ) VALUES (?, ?, ?, ?, ?)
+
+  ON CONFLICT(mint) DO UPDATE SET
+    creation_time = excluded.creation_time,
+    trades_json = excluded.trades_json,
+    trades_count = excluded.trades_count,
+    collected_at = excluded.collected_at
+`);
+
+export function saveTokenTransactionHistory(
+  mint: string,
+  trades: NormalizedTrade[],
+  creationTime: number,
+) {
+  upsertTokenTransactionHistory.run(
+    mint,
+    creationTime,
+    JSON.stringify(trades),
+    trades.length,
+    new Date().toISOString(),
+  );
 }

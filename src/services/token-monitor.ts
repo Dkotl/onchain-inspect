@@ -1,9 +1,10 @@
-import { db, saveTokenAnalytics } from "../database/db.js";
-
 import {
-  TOKEN_CHECK_DELAY_MS,
-  TOKEN_CHECK_INTERVAL_MS,
-} from "../config.js";
+  db,
+  saveTokenAnalytics,
+  saveTokenTransactionHistory,
+} from "../database/db.js";
+
+import { TOKEN_CHECK_DELAY_MS, TOKEN_CHECK_INTERVAL_MS } from "../config.js";
 
 import { calculateTokenAnalytics } from "./analytics.js";
 import { filterTokens } from "./filter-tokens.js";
@@ -11,9 +12,9 @@ import { checkTokenSecurity } from "./security.js";
 import { collectTokenTransactions } from "./transactions.js";
 
 import {
+  processTradeCandidates,
   startTrading,
   stopTrading,
-  processTradeCandidates,
 } from "./trading.js";
 
 const getPendingTokens = db.prepare(`
@@ -44,9 +45,7 @@ async function checkTokens() {
   try {
     const checkTime = Date.now() - TOKEN_CHECK_DELAY_MS;
 
-    const tokens = getPendingTokens.all(
-      new Date(checkTime).toISOString(),
-    ) as {
+    const tokens = getPendingTokens.all(new Date(checkTime).toISOString()) as {
       mint: string;
       name: string | null;
       symbol: string | null;
@@ -78,13 +77,11 @@ async function checkTokens() {
           continue;
         }
 
-        const { trades, creationTime } =
-          await collectTokenTransactions(token.mint);
-
-        const analytics = calculateTokenAnalytics(
-          trades,
-          creationTime,
+        const { trades, creationTime } = await collectTokenTransactions(
+          token.mint,
         );
+        saveTokenTransactionHistory(token.mint, trades, creationTime);
+        const analytics = calculateTokenAnalytics(trades, creationTime);
 
         saveTokenAnalytics(token.mint, analytics);
 
