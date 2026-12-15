@@ -20,7 +20,7 @@ import {
   pumpSdk,
   wallet,
 } from "./conections.js";
-import { finishBuy, reserveBuy, resetBuy } from "./db-query.js";
+import { deleteToken, finishBuy, reserveBuy, resetBuy } from "./db-query.js";
 import { Candidate } from "./types.js";
 import { delay, getSdkSlippage, getTokenBalance } from "./utils.js";
 
@@ -60,7 +60,12 @@ export async function buyToken(token: Candidate): Promise<void> {
     ]);
 
     if (state.bondingCurve.complete) {
-      throw new Error("Bonding curve уже завершена");
+      console.warn(
+        `⏭️ BUY пропущен: bonding curve завершена (${token.symbol} ,${token.mint})`,
+      );
+
+      deleteToken.run(token.mint);
+      return;
     }
 
     const solAmount = new BN(Math.round(BUY_AMOUNT_SOL * LAMPORTS_PER_SOL));

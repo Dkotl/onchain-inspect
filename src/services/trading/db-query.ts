@@ -53,3 +53,7 @@ export const resetBuy: Statement<[string]> = db.prepare(`
   WHERE mint = ?
     AND position_status = 'buying'
 `);
+export const deleteToken: Statement<[string]> = db.prepare(`
+  DELETE FROM tokens
+  WHERE mint = ?
+`);
