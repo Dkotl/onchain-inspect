@@ -15,7 +15,7 @@ import {
   processTradeCandidates,
   startTrading,
   stopTrading,
-} from "./trading.js";
+} from "./trading/trading.js";
 
 const getPendingTokens = db.prepare(`
   SELECT mint, name, symbol, received_at, security_status

@@ -5,8 +5,22 @@ interface TokenRow {
   name: string | null;
   symbol: string | null;
   analytics_json: string;
+  price_history_json: string | null;
 }
-
+interface PriceHistory {
+  SOL?: {
+    summary?: {
+      transaction_count?: number;
+      max_drawdown_percent?: number;
+    };
+  };
+  USDC?: {
+    summary?: {
+      transaction_count?: number;
+      max_drawdown_percent?: number;
+    };
+  };
+}
 interface TokenAnalytics {
   total_transactions?: number;
   total_buys?: number;
@@ -19,7 +33,41 @@ const MAX_TRANSACTIONS = 80;
 const MIN_BUYS = 5;
 const MIN_REPEAT_BUYERS = 2;
 const MIN_UNIQUE_BUYERS = 5;
+const MAX_DRAWDOWN_PERCENT = -30;
 
+function getMaxDrawdown(priceHistoryJson: string | null): number | null {
+  if (!priceHistoryJson) {
+    return null;
+  }
+
+  const history = JSON.parse(priceHistoryJson) as PriceHistory;
+
+  // Предпочитаем SOL, если по нему есть сделки.
+  const sol = history.SOL?.summary;
+
+  if (
+    sol &&
+    (sol.transaction_count ?? 0) > 0 &&
+    typeof sol.max_drawdown_percent === "number" &&
+    Number.isFinite(sol.max_drawdown_percent)
+  ) {
+    return sol.max_drawdown_percent;
+  }
+
+  // Если SOL-сделок нет, используем USDC.
+  const usdc = history.USDC?.summary;
+
+  if (
+    usdc &&
+    (usdc.transaction_count ?? 0) > 0 &&
+    typeof usdc.max_drawdown_percent === "number" &&
+    Number.isFinite(usdc.max_drawdown_percent)
+  ) {
+    return usdc.max_drawdown_percent;
+  }
+
+  return null;
+}
 // Получаем только токены:
 // 1. Прошедшие проверку безопасности.
 // 2. Имеющие готовую аналитику.
@@ -29,7 +77,8 @@ const getPendingTokens = db.prepare(`
     mint,
     name,
     symbol,
-    analytics_json
+    analytics_json,
+    price_history_json
   FROM tokens
   WHERE
     security_status = 'passed'
@@ -37,7 +86,6 @@ const getPendingTokens = db.prepare(`
     AND strategy_checked_at IS NULL
   ORDER BY received_at ASC
 `);
-
 // Оставляем прошедший токен и отмечаем время проверки.
 const markTokenChecked = db.prepare(`
   UPDATE tokens
@@ -51,7 +99,10 @@ const deleteToken = db.prepare(`
   WHERE mint = ?
 `);
 
-function passesStrategy(analytics: TokenAnalytics): {
+function passesStrategy(
+  analytics: TokenAnalytics,
+  maxDrawdown: number | null,
+): {
   passed: boolean;
   reasons: string[];
 } {
@@ -61,7 +112,11 @@ function passesStrategy(analytics: TokenAnalytics): {
   const uniqueBuyers = analytics.unique_buyers;
 
   const reasons: string[] = [];
-
+  if (maxDrawdown !== null && maxDrawdown <= MAX_DRAWDOWN_PERCENT) {
+    reasons.push(
+      `max_drawdown=${maxDrawdown.toFixed(2)}%, допустимо не ниже -30%`,
+    );
+  }
   if (
     typeof transactions !== "number" ||
     !Number.isFinite(transactions) ||
@@ -128,7 +183,9 @@ export function filterTokens() {
     try {
       const analytics = JSON.parse(token.analytics_json) as TokenAnalytics;
 
-      const result = passesStrategy(analytics);
+      const maxDrawdown = getMaxDrawdown(token.price_history_json);
+
+      const result = passesStrategy(analytics, maxDrawdown);
 
       if (result.passed) {
         markTokenChecked.run(checkedAt, token.mint);

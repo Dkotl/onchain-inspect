@@ -1,4 +1,3 @@
-
 import "dotenv/config";
 
 import BN from "bn.js";
@@ -9,6 +8,7 @@ import {
   Connection,
   Finality,
   Keypair,
+  LAMPORTS_PER_SOL,
   PublicKey,
   TransactionInstruction,
   TransactionMessage,
@@ -30,7 +30,7 @@ import {
   TOKEN_PROGRAM_ID,
 } from "@solana/spl-token";
 
-import { db } from "../database/db.js";
+import { db } from "../../database/db.js";
 
 import {
   BUY_AMOUNT_SOL,
@@ -39,13 +39,12 @@ import {
   MAX_OPEN_POSITIONS,
   SLIPPAGE,
   WALLET_PRIVATE_KEY,
-} from "../config.js";
+} from "../../config.js";
 
 // ======================================================
 // CONFIG
 // ======================================================
 
-const LAMPORTS_PER_SOL = 1_000_000_000;
 
 const COMMITMENT: Commitment = "confirmed";
 const FINALIZED: Finality = "finalized";
@@ -349,12 +348,7 @@ async function getTokenBalance(
     return new BN(0);
   }
 
-  const account = await getAccount(
-    connection,
-    ata,
-    commitment,
-    tokenProgram,
-  );
+  const account = await getAccount(connection, ata, commitment, tokenProgram);
 
   return toBN(account.amount);
 }
@@ -411,10 +405,9 @@ class TransactionExecutionError extends Error {
 async function getTransactionResult(
   signature: string,
 ): Promise<"confirmed" | "failed" | "unknown"> {
-  const statusResult = await connection.getSignatureStatuses(
-    [signature],
-    { searchTransactionHistory: true },
-  );
+  const statusResult = await connection.getSignatureStatuses([signature], {
+    searchTransactionHistory: true,
+  });
 
   const status = statusResult.value[0];
 
@@ -592,8 +585,7 @@ function schedulePositionExit(
     if (!active) return;
 
     const current = getOpenPositionByMint.get(position.mint) as
-      | Position
-      | undefined;
+      Position | undefined;
 
     if (!current) return;
 
@@ -658,9 +650,7 @@ async function buyToken(token: Candidate): Promise<void> {
         );
       }
 
-      const solAmount = new BN(
-        Math.round(BUY_AMOUNT_SOL * LAMPORTS_PER_SOL),
-      );
+      const solAmount = new BN(Math.round(BUY_AMOUNT_SOL * LAMPORTS_PER_SOL));
 
       const amount = getBuyTokenAmountFromSolAmount({
         global,
@@ -700,16 +690,10 @@ async function buyToken(token: Candidate): Promise<void> {
 
       const openedAt = new Date().toISOString();
 
-      finishBuy.run(
-        BUY_AMOUNT_SOL,
-        received.toString(),
-        openedAt,
-        token.mint,
-      );
+      finishBuy.run(BUY_AMOUNT_SOL, received.toString(), openedAt, token.mint);
 
       const openedPosition = getOpenPositionByMint.get(token.mint) as
-        | Position
-        | undefined;
+        Position | undefined;
 
       if (openedPosition) schedulePositionExit(openedPosition);
 
@@ -752,8 +736,7 @@ async function buyToken(token: Candidate): Promise<void> {
               );
 
               const openedPosition = getOpenPositionByMint.get(token.mint) as
-                | Position
-                | undefined;
+                Position | undefined;
 
               if (openedPosition) schedulePositionExit(openedPosition);
 
@@ -766,9 +749,7 @@ async function buyToken(token: Candidate): Promise<void> {
             );
             return;
           } else {
-            console.warn(
-              "BUY: результат подписи неизвестен. Повтор запрещён.",
-            );
+            console.warn("BUY: результат подписи неизвестен. Повтор запрещён.");
             return;
           }
         } catch (verificationError) {
@@ -892,9 +873,7 @@ async function sellPosition(position: Position): Promise<void> {
         throw firstError;
       }
 
-      console.warn(
-        "⚠️ Pump вернул Overflow 6024 при продаже полного баланса.",
-      );
+      console.warn("⚠️ Pump вернул Overflow 6024 при продаже полного баланса.");
 
       const freshBalance = await getTokenBalance(mint);
 
@@ -946,16 +925,13 @@ async function sellPosition(position: Position): Promise<void> {
       restorePosition.run(position.mint);
 
       const restored = getOpenPositionByMint.get(position.mint) as
-        | Position
-        | undefined;
+        Position | undefined;
 
       if (restored) {
         schedulePositionExit(restored, SELL_RETRY_INTERVAL_MS);
       }
 
-      console.warn(
-        "SELL не отправлен. Позиция возвращена в open.",
-      );
+      console.warn("SELL не отправлен. Позиция возвращена в open.");
     } else {
       // Подпись существует: никакого повторного SELL.
       console.warn(
@@ -996,8 +972,7 @@ async function reconcilePendingPositions(): Promise<void> {
             restorePosition.run(position.mint);
 
             const restored = getOpenPositionByMint.get(position.mint) as
-              | Position
-              | undefined;
+              Position | undefined;
 
             if (restored) {
               schedulePositionExit(restored, SELL_RETRY_INTERVAL_MS);
@@ -1022,8 +997,7 @@ async function reconcilePendingPositions(): Promise<void> {
               );
 
               const recovered = getOpenPositionByMint.get(position.mint) as
-                | Position
-                | undefined;
+                Position | undefined;
 
               if (recovered) schedulePositionExit(recovered);
 
@@ -1049,16 +1023,13 @@ async function reconcilePendingPositions(): Promise<void> {
         }
 
         if (result === "failed") {
-          console.error(
-            `Транзакция ${signature} завершилась ошибкой.`,
-          );
+          console.error(`Транзакция ${signature} завершилась ошибкой.`);
 
           if (isSelling) {
             restorePosition.run(position.mint);
 
             const restored = getOpenPositionByMint.get(position.mint) as
-              | Position
-              | undefined;
+              Position | undefined;
 
             if (restored) {
               schedulePositionExit(restored, SELL_RETRY_INTERVAL_MS);
@@ -1110,8 +1081,7 @@ async function reconcilePendingPositions(): Promise<void> {
           );
 
           const recovered = getOpenPositionByMint.get(position.mint) as
-            | Position
-            | undefined;
+            Position | undefined;
 
           if (recovered) schedulePositionExit(recovered);
 
@@ -1169,9 +1139,7 @@ export async function startTrading(): Promise<void> {
 
     scheduleAllOpenPositions();
 
-    console.log(
-      "✅ Локальные таймеры выхода активны.",
-    );
+    console.log("✅ Локальные таймеры выхода активны.");
   } catch (error) {
     active = false;
 
