@@ -4,7 +4,10 @@ import {
   saveTokenTransactionHistory,
 } from "../database/db.js";
 
-import { TOKEN_CHECK_DELAY_MS, TOKEN_CHECK_INTERVAL_MS } from "../config.js";
+import {
+  TOKEN_CHECK_DELAY_MS,
+  TOKEN_CHECK_INTERVAL_MS,
+} from "../config.js";
 
 import { calculateTokenAnalytics } from "./analytics.js";
 import { filterTokens } from "./filter-tokens.js";
@@ -20,8 +23,9 @@ import {
 const getPendingTokens = db.prepare(`
   SELECT mint, name, symbol, received_at, security_status
   FROM tokens
-  WHERE
-    received_at <= ?
+  WHERE received_at <= ?
+    AND strategy_checked_at IS NULL
+    AND position_status IS NULL
     AND (
       security_status = 'pending'
       OR (
@@ -32,12 +36,17 @@ const getPendingTokens = db.prepare(`
   ORDER BY received_at ASC
 `);
 
-let timer: NodeJS.Timeout | undefined;
+const rejectToken = db.prepare(`
+  DELETE FROM tokens
+  WHERE mint = ?
+    AND position_status IS NULL
+`);
 
+let timer: NodeJS.Timeout | undefined;
 let isChecking = false;
 let isCycleRunning = false;
 
-async function checkTokens() {
+async function checkTokens(): Promise<void> {
   if (isChecking) return;
 
   isChecking = true;
@@ -45,7 +54,9 @@ async function checkTokens() {
   try {
     const checkTime = Date.now() - TOKEN_CHECK_DELAY_MS;
 
-    const tokens = getPendingTokens.all(new Date(checkTime).toISOString()) as {
+    const tokens = getPendingTokens.all(
+      new Date(checkTime).toISOString(),
+    ) as {
       mint: string;
       name: string | null;
       symbol: string | null;
@@ -53,20 +64,10 @@ async function checkTokens() {
       security_status: string;
     }[];
 
-    if (tokens.length === 0) {
-      // console.log("⏳ Нет токенов для проверки");
-      return;
-    }
-
-    // console.log(`\n🔎 Токенов в очереди: ${tokens.length}`);
-
     for (const token of tokens) {
-      // console.log("--------------------------------");
-      // console.log("Name:", token.name);
-      // console.log("Symbol:", token.symbol);
-      // console.log("Mint:", token.mint);
-
       try {
+        console.log(`\n🔎 Проверка ${token.name ?? token.mint}`);
+
         let securityPassed = token.security_status === "passed";
 
         if (!securityPassed) {
@@ -74,31 +75,43 @@ async function checkTokens() {
         }
 
         if (!securityPassed) {
+          rejectToken.run(token.mint);
           continue;
         }
 
-        const { trades, creationTime } = await collectTokenTransactions(
+        const { trades, creationTime } =
+          await collectTokenTransactions(token.mint);
+
+        saveTokenTransactionHistory(
           token.mint,
+          trades,
+          creationTime,
         );
-        saveTokenTransactionHistory(token.mint, trades, creationTime);
-        const analytics = calculateTokenAnalytics(trades, creationTime);
 
-        saveTokenAnalytics(token.mint, analytics);
+        const analytics = calculateTokenAnalytics(
+          trades,
+          creationTime,
+        );
 
-        // console.log("✅ Аналитика сохранена");
-        // console.log("Покупок:", analytics.total_buys);
-        // console.log("Продаж:", analytics.total_sells);
-        // console.log("Объём BUY:", analytics.buy_volume_sol, "SOL");
-        // console.log("Объём SELL:", analytics.sell_volume_sol, "SOL");
-        // console.log("Уникальных участников:", analytics.unique_traders);
+        saveTokenAnalytics(
+          token.mint,
+          analytics,
+          trades,
+          creationTime,
+        );
+
+        console.log(
+          `📊 История получена: ${token.mint}, операций: ${trades.length}`,
+        );
       } catch (error) {
         console.error(
-          `⚠️ Ошибка обработки ${token.mint}:`,
+          `⛔ Токен пропущен ${token.mint}:`,
           error instanceof Error ? error.message : error,
         );
-      }
 
-      await new Promise((resolve) => setTimeout(resolve, 1000));
+        // Fail closed: не повторяем запросы для этого токена.
+        rejectToken.run(token.mint);
+      }
     }
   } catch (error) {
     console.error("Ошибка мониторинга:", error);
@@ -113,9 +126,7 @@ export function startTokenMonitor({
 }: {
   filter: boolean;
   trade: boolean;
-}) {
-  // console.log("🟢 Мониторинг токенов запущен");
-
+}): void {
   if (trade) {
     void startTrading();
   }
@@ -152,7 +163,7 @@ export function startTokenMonitor({
   }, TOKEN_CHECK_INTERVAL_MS);
 }
 
-export function stopTokenMonitor() {
+export function stopTokenMonitor(): void {
   if (timer) {
     clearInterval(timer);
     timer = undefined;

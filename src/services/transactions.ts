@@ -1,13 +1,13 @@
 import "dotenv/config";
 
-import { HELIUS_API_KEY } from "../config.js";
+import { HELIUS_API_KEY, HELIUS_RPC_URL } from "../config.js";
 import { db } from "../database/db.js";
 import type { NormalizedTrade } from "./analytics.js";
 
 const PUMP_PROGRAM_ID = "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P";
 const SOL_MINT = "So11111111111111111111111111111111111111112";
 const USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
-const MAX_PAGES = 50;
+
 const LAMPORTS_PER_SOL = 1_000_000_000;
 
 const BUY_INSTRUCTIONS = [
@@ -25,29 +25,12 @@ interface ScanTransaction {
   blockTime?: number;
   timestamp?: number;
   transaction?: {
-    parsed?: {
-      slot?: number;
-      blockTime?: number;
-      feePayer?: string;
-      tokenTransfers?: Array<{
-        mint?: string;
-        decimals?: number;
-      }>;
-      summary?: {
-        parsedData?: {
-          kind?: string;
-          in_amount?: string | number;
-          actual_out_amount?: string | number;
-          input_mint?: string;
-          output_mint?: string;
-        };
-      };
-      [key: string]: unknown;
-    };
-    [key: string]: unknown;
+    parsed?: Record<string, any>;
+    [key: string]: any;
   };
-  rawTransaction?: unknown;
-  [key: string]: unknown;
+  parsed?: Record<string, any>;
+  rawTransaction?: Record<string, any>;
+  [key: string]: any;
 }
 
 interface ScanResponse {
@@ -61,14 +44,11 @@ interface ScanResponse {
 }
 
 interface TokenBalance {
-  accountIndex?: number;
   mint?: string;
   owner?: string;
   uiTokenAmount?: {
     amount?: string;
     decimals?: number;
-    uiAmount?: number | null;
-    uiAmountString?: string;
   };
 }
 
@@ -82,10 +62,9 @@ async function heliusScan(
   mint: string,
   startTime: number,
   endTime: number,
-  paginationToken?: string,
 ): Promise<ScanResponse> {
   if (!HELIUS_API_KEY) {
-    throw new Error("Не указан HELIUS_API_KEY в .env");
+    throw new Error("Не указан HELIUS_API_KEY");
   }
 
   const response = await fetch(
@@ -96,22 +75,28 @@ async function heliusScan(
       body: JSON.stringify({
         address: mint,
         match: {
-          programs: [{
-            programId: PUMP_PROGRAM_ID,
-            instructions: [...BUY_INSTRUCTIONS, ...SELL_INSTRUCTIONS],
-          }],
+          programs: [
+            {
+              programId: PUMP_PROGRAM_ID,
+              instructions: [...BUY_INSTRUCTIONS, ...SELL_INSTRUCTIONS],
+            },
+          ],
         },
-        time: { gte: startTime, lt: endTime },
+        time: {
+          gte: startTime,
+          lt: endTime,
+        },
         limit: 100,
         rawTransaction: "json",
-        ...(paginationToken ? { paginationToken } : {}),
       }),
-      signal: AbortSignal.timeout(60000),
+      signal: AbortSignal.timeout(30_000),
     },
   );
 
   if (!response.ok) {
-    throw new Error(`Helius HTTP ${response.status}: ${await response.text()}`);
+    throw new Error(
+      `Helius Scan HTTP ${response.status}: ${await response.text()}`,
+    );
   }
 
   return (await response.json()) as ScanResponse;
@@ -119,33 +104,30 @@ async function heliusScan(
 
 async function getCreationBlockTime(signature: string): Promise<number> {
   if (!HELIUS_API_KEY) {
-    throw new Error("Не указан HELIUS_API_KEY в .env");
+    throw new Error("Не указан HELIUS_API_KEY");
   }
 
-  const response = await fetch(
-    `https://mainnet.helius-rpc.com/?api-key=${HELIUS_API_KEY}`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        jsonrpc: "2.0",
-        id: 1,
-        method: "getTransaction",
-        params: [
-          signature,
-          {
-            encoding: "json",
-            commitment: "confirmed",
-            maxSupportedTransactionVersion: 1,
-          },
-        ],
-      }),
-      signal: AbortSignal.timeout(30000),
-    },
-  );
+  const response = await fetch(HELIUS_RPC_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "getTransaction",
+      params: [
+        signature,
+        {
+          encoding: "json",
+          commitment: "confirmed",
+          maxSupportedTransactionVersion: 1,
+        },
+      ],
+    }),
+    signal: AbortSignal.timeout(20_000),
+  });
 
   if (!response.ok) {
-    throw new Error(`Helius HTTP ${response.status}`);
+    throw new Error(`Helius RPC HTTP ${response.status}`);
   }
 
   const json = (await response.json()) as {
@@ -156,8 +138,9 @@ async function getCreationBlockTime(signature: string): Promise<number> {
   if (json.error) {
     throw new Error(json.error.message ?? "Helius RPC error");
   }
-  if (json.result?.blockTime == null) {
-    throw new Error("Не удалось получить blockTime создания");
+
+  if (typeof json.result?.blockTime !== "number") {
+    throw new Error("Не удалось получить blockTime создания токена");
   }
 
   return json.result.blockTime;
@@ -165,267 +148,279 @@ async function getCreationBlockTime(signature: string): Promise<number> {
 
 function asObject(value: unknown): Record<string, any> | null {
   return value !== null && typeof value === "object"
-    ? value as Record<string, any>
+    ? (value as Record<string, any>)
     : null;
 }
 
-function getParsed(transaction: ScanTransaction): Record<string, any> | null {
-  const tx = asObject(transaction.transaction);
-  return asObject(tx?.parsed) ?? asObject(transaction.parsed);
+function getParsed(tx: ScanTransaction): Record<string, any> | null {
+  return asObject(tx.transaction?.parsed) ?? asObject(tx.parsed);
 }
 
-function getRawTransaction(transaction: ScanTransaction): Record<string, any> | null {
-  const direct = asObject(transaction.rawTransaction);
-  if (direct) return direct;
-
-  const tx = asObject(transaction.transaction);
-  return asObject(tx?.rawTransaction) ?? tx;
+function getRaw(tx: ScanTransaction): Record<string, any> | null {
+  return (
+    asObject(tx.rawTransaction) ??
+    asObject(tx.transaction?.rawTransaction) ??
+    asObject(tx.transaction)
+  );
 }
 
-function getBlockTime(transaction: ScanTransaction): number | null {
-  const parsed = getParsed(transaction);
+function getBlockTime(tx: ScanTransaction): number | null {
+  const parsed = getParsed(tx);
+  const raw = getRaw(tx);
+
   const value =
-    transaction.blockTime ??
-    transaction.timestamp ??
+    tx.blockTime ??
+    tx.timestamp ??
     parsed?.blockTime ??
-    getRawTransaction(transaction)?.blockTime;
+    raw?.blockTime;
 
-  return typeof value === "number" ? value : null;
+  return typeof value === "number" && Number.isFinite(value)
+    ? value
+    : null;
 }
 
-function normalizeInstructionName(value: string): string {
-  return value.toLowerCase().replace(/[^a-z0-9]/g, "");
+function getWallet(tx: ScanTransaction): string {
+  const parsed = getParsed(tx);
+
+  if (typeof parsed?.feePayer === "string") {
+    return parsed.feePayer;
+  }
+
+  const keys = getRaw(tx)?.transaction?.message?.accountKeys;
+
+  if (Array.isArray(keys) && keys.length > 0) {
+    const first = keys[0];
+
+    if (typeof first === "string") return first;
+    if (typeof first?.pubkey === "string") return first.pubkey;
+  }
+
+  throw new Error("Не удалось определить кошелёк покупателя");
 }
 
-function getTradeType(transaction: ScanTransaction): "buy" | "sell" {
-  const parsed = getParsed(transaction);
+function getTradeType(tx: ScanTransaction): "buy" | "sell" {
+  const parsed = getParsed(tx);
   const kind = parsed?.summary?.parsedData?.kind?.toLowerCase();
 
-  if (kind === "buy" || kind === "sell") return kind;
+  if (kind === "buy" || kind === "sell") {
+    return kind;
+  }
 
+  const raw = getRaw(tx);
   const names: string[] = [];
-  const raw = getRawTransaction(transaction);
 
   function walk(value: unknown): void {
     if (Array.isArray(value)) {
       for (const item of value) walk(item);
       return;
     }
+
     const obj = asObject(value);
     if (!obj) return;
 
     for (const key of ["instructionName", "instruction_name", "name", "type"]) {
-      if (typeof obj[key] === "string") names.push(obj[key].toLowerCase());
+      if (typeof obj[key] === "string") {
+        names.push(obj[key].toLowerCase());
+      }
     }
+
     for (const child of Object.values(obj)) {
       if (child && typeof child === "object") walk(child);
     }
   }
 
-  walk(transaction);
+  walk(tx);
   if (raw) walk(raw);
 
-  const normalized = names.map(normalizeInstructionName);
-  if (normalized.some((name) =>
-    ["sell", "sellv2"].includes(name) ||
-    name.includes("sell")
-  )) return "sell";
-
-  if (normalized.some((name) =>
-    ["buy", "buyv2", "buyexactsolin", "buyexactquoteinv2"].includes(name) ||
-    name.includes("buy")
-  )) return "buy";
+  if (names.some((name) => name.includes("sell"))) return "sell";
+  if (names.some((name) => name.includes("buy"))) return "buy";
 
   const logs = raw?.meta?.logMessages;
+
   if (Array.isArray(logs)) {
     const joined = logs.join(" ").toLowerCase();
-    if (/instruction:\s*sell(?:v2)?\b/.test(joined)) return "sell";
-    if (/instruction:\s*buy(?:v2|exactsolin|exactquoteinv2)?\b/.test(joined)) return "buy";
+
+    if (/instruction:\s*sell(?:_v2)?\b/.test(joined)) return "sell";
+    if (/instruction:\s*buy(?:_v2|_exact_sol_in|_exact_quote_in_v2)?\b/.test(joined)) {
+      return "buy";
+    }
   }
 
-  throw new Error("не удалось определить BUY/SELL по инструкции Pump.fun");
+  throw new Error("Не удалось определить тип операции BUY/SELL");
 }
 
-function getFeePayer(transaction: ScanTransaction): string | null {
-  const parsed = getParsed(transaction);
-  if (typeof parsed?.feePayer === "string") return parsed.feePayer;
-
-  const raw = getRawTransaction(transaction);
-  const keys = raw?.transaction?.message?.accountKeys;
-  if (Array.isArray(keys) && keys.length > 0) {
-    const first = keys[0];
-    if (typeof first === "string") return first;
-    if (typeof first?.pubkey === "string") return first.pubkey;
-  }
-  return null;
-}
-
-function getTokenBalances(
+function getBalances(
   raw: Record<string, any> | null,
   field: "preTokenBalances" | "postTokenBalances",
 ): TokenBalance[] {
-  const balances = raw?.meta?.[field];
-  return Array.isArray(balances) ? balances as TokenBalance[] : [];
+  const result = raw?.meta?.[field];
+  return Array.isArray(result) ? result : [];
 }
 
-function getWalletTokenDelta(
+function getDecimals(
+  tx: ScanTransaction,
+  mint: string,
+  raw: Record<string, any> | null,
+): number {
+  const parsed = getParsed(tx);
+  const transfer = parsed?.tokenTransfers?.find(
+    (item: any) => item?.mint === mint,
+  );
+
+  if (typeof transfer?.decimals === "number") {
+    return transfer.decimals;
+  }
+
+  for (const field of ["preTokenBalances", "postTokenBalances"] as const) {
+    const item = getBalances(raw, field).find(
+      (balance) => balance.mint === mint,
+    );
+
+    if (typeof item?.uiTokenAmount?.decimals === "number") {
+      return item.uiTokenAmount.decimals;
+    }
+  }
+
+  throw new Error("Не удалось определить decimals токена");
+}
+
+function getTokenDelta(
   raw: Record<string, any> | null,
   mint: string,
   wallet: string,
-): { delta: number; decimals: number } | null {
-  if (!raw) return null;
+  decimals: number,
+): number {
+  if (!raw) throw new Error("Нет raw transaction");
 
-  const before = getTokenBalances(raw, "preTokenBalances");
-  const after = getTokenBalances(raw, "postTokenBalances");
-
-  const amountFor = (balances: TokenBalance[]) => {
-    const matching = balances.filter(
-      (balance) => balance.mint === mint && balance.owner === wallet,
-    );
-
-    if (matching.length === 0) return { amount: 0, decimals: null as number | null };
-
-    const decimals = matching[0].uiTokenAmount?.decimals;
-    const amount = matching.reduce(
-      (sum, balance) => sum + Number(balance.uiTokenAmount?.amount ?? 0),
-      0,
-    );
-
-    return { amount, decimals: typeof decimals === "number" ? decimals : null };
-  };
-
-  const pre = amountFor(before);
-  const post = amountFor(after);
-  const decimals = post.decimals ?? pre.decimals;
-
-  if (decimals === null) return null;
-
-  return {
-    delta: (post.amount - pre.amount) / Math.pow(10, decimals),
-    decimals,
-  };
-}
-
-function getQuoteTokenDelta(
-  raw: Record<string, any> | null,
-  quoteMint: string,
-  wallet: string,
-): number | null {
-  if (!raw) return null;
-
-  const amountFor = (balances: TokenBalance[]) =>
-    balances
-      .filter((balance) => balance.mint === quoteMint && balance.owner === wallet)
+  const amount = (field: "preTokenBalances" | "postTokenBalances") =>
+    getBalances(raw, field)
+      .filter((item) => item.mint === mint && item.owner === wallet)
       .reduce(
-        (sum, balance) => sum + Number(balance.uiTokenAmount?.amount ?? 0),
+        (sum, item) => sum + Number(item.uiTokenAmount?.amount ?? 0),
         0,
       );
 
-  const pre = amountFor(getTokenBalances(raw, "preTokenBalances"));
-  const post = amountFor(getTokenBalances(raw, "postTokenBalances"));
-
-  // USDC имеет 6 decimals.
-  return (post - pre) / 1_000_000;
+  return (
+    (amount("postTokenBalances") - amount("preTokenBalances")) /
+    Math.pow(10, decimals)
+  );
 }
 
 function getSolDelta(
   raw: Record<string, any> | null,
   wallet: string,
-): number | null {
-  if (!raw) return null;
+): number {
+  if (!raw) throw new Error("Нет raw transaction");
 
   const keys = raw.transaction?.message?.accountKeys;
   const pre = raw.meta?.preBalances;
   const post = raw.meta?.postBalances;
 
   if (!Array.isArray(keys) || !Array.isArray(pre) || !Array.isArray(post)) {
-    return null;
+    throw new Error("Нет SOL balances в raw transaction");
   }
 
-  const index = keys.findIndex((key: any) =>
-    (typeof key === "string" ? key : key?.pubkey) === wallet
+  const index = keys.findIndex(
+    (key: any) =>
+      (typeof key === "string" ? key : key?.pubkey) === wallet,
   );
+
   if (index < 0 || typeof pre[index] !== "number" || typeof post[index] !== "number") {
-    return null;
+    throw new Error("Не удалось определить SOL balance кошелька");
   }
 
   const fee = Number(raw.meta?.fee ?? 0);
-  // Возвращаем изменение SOL с компенсацией сетевой комиссии.
+
   return (post[index] - pre[index] + fee) / LAMPORTS_PER_SOL;
 }
 
-function getDecimals(
-  transaction: ScanTransaction,
-  mint: string,
+function getUsdcDelta(
   raw: Record<string, any> | null,
-): number | null {
-  const parsed = getParsed(transaction);
-  const transfer = parsed?.tokenTransfers?.find((item: any) => item?.mint === mint);
-  if (typeof transfer?.decimals === "number") return transfer.decimals;
+  wallet: string,
+): number {
+  if (!raw) throw new Error("Нет raw transaction");
 
-  for (const field of ["preTokenBalances", "postTokenBalances"] as const) {
-    const balance = getTokenBalances(raw, field).find((item) => item.mint === mint);
-    if (typeof balance?.uiTokenAmount?.decimals === "number") {
-      return balance.uiTokenAmount.decimals;
-    }
-  }
-  return null;
+  const amount = (field: "preTokenBalances" | "postTokenBalances") =>
+    getBalances(raw, field)
+      .filter((item) => item.mint === USDC_MINT && item.owner === wallet)
+      .reduce(
+        (sum, item) => sum + Number(item.uiTokenAmount?.amount ?? 0),
+        0,
+      );
+
+  return (
+    amount("postTokenBalances") - amount("preTokenBalances")
+  ) / 1_000_000;
 }
 
 function normalizeTrade(
-  transaction: ScanTransaction,
+  tx: ScanTransaction,
   mint: string,
 ): NormalizedTrade {
-  const type = getTradeType(transaction);
-  const timestamp = getBlockTime(transaction);
-  if (timestamp === null) throw new Error("нет blockTime");
+  if (!tx.signature) {
+    throw new Error("У операции отсутствует signature");
+  }
 
-  const parsed = getParsed(transaction);
+  const type = getTradeType(tx);
+  const timestamp = getBlockTime(tx);
+
+  if (timestamp === null) {
+    throw new Error("Нет blockTime");
+  }
+
+  const wallet = getWallet(tx);
+  const raw = getRaw(tx);
+  const parsed = getParsed(tx);
   const parsedData = parsed?.summary?.parsedData;
-  const raw = getRawTransaction(transaction);
-  const wallet = getFeePayer(transaction);
-  if (!wallet) throw new Error("нет feePayer");
 
-  const decimals = getDecimals(transaction, mint, raw);
-  if (decimals === null) throw new Error("не удалось определить decimals токена");
+  const decimals = getDecimals(tx, mint, raw);
+  const tokenDelta = getTokenDelta(raw, mint, wallet, decimals);
 
-  let tokenAmount = 0;
+  if (tokenDelta === 0) {
+    throw new Error("Нулевое изменение баланса токена");
+  }
+
+  if (type === "buy" && tokenDelta < 0) {
+    throw new Error("Направление token balance не соответствует BUY");
+  }
+
+  if (type === "sell" && tokenDelta > 0) {
+    throw new Error("Направление token balance не соответствует SELL");
+  }
+
+  const tokenAmount = Math.abs(tokenDelta);
+
   let solAmount = 0;
   let quoteAmount = 0;
   let quoteCurrency: NormalizedTrade["quoteCurrency"] = "UNKNOWN";
 
-  // Приоритет — точные суммы из Parsed Events.
   if (parsedData) {
     const inputAmount = Number(parsedData.in_amount);
     const outputAmount = Number(parsedData.actual_out_amount);
-    const inputMint = parsedData.input_mint;
-    const outputMint = parsedData.output_mint;
 
     if (
       Number.isFinite(inputAmount) &&
       Number.isFinite(outputAmount) &&
-      inputAmount >= 0 &&
-      outputAmount >= 0
+      inputAmount > 0 &&
+      outputAmount > 0
     ) {
-      if (type === "buy" && outputMint === mint) {
-        tokenAmount = outputAmount / Math.pow(10, decimals);
-
-        if (inputMint === SOL_MINT) {
+      if (type === "buy" && parsedData.output_mint === mint) {
+        if (parsedData.input_mint === SOL_MINT) {
           solAmount = inputAmount / LAMPORTS_PER_SOL;
           quoteAmount = solAmount;
           quoteCurrency = "SOL";
-        } else if (inputMint === USDC_MINT) {
+        } else if (parsedData.input_mint === USDC_MINT) {
           quoteAmount = inputAmount / 1_000_000;
           quoteCurrency = "USDC";
         }
-      } else if (type === "sell" && inputMint === mint) {
-        tokenAmount = inputAmount / Math.pow(10, decimals);
+      }
 
-        if (outputMint === SOL_MINT) {
+      if (type === "sell" && parsedData.input_mint === mint) {
+        if (parsedData.output_mint === SOL_MINT) {
           solAmount = outputAmount / LAMPORTS_PER_SOL;
           quoteAmount = solAmount;
           quoteCurrency = "SOL";
-        } else if (outputMint === USDC_MINT) {
+        } else if (parsedData.output_mint === USDC_MINT) {
           quoteAmount = outputAmount / 1_000_000;
           quoteCurrency = "USDC";
         }
@@ -433,56 +428,40 @@ function normalizeTrade(
     }
   }
 
-  // Fallback: изменения token balances и quote balances в raw-транзакции.
-  if (tokenAmount <= 0 || quoteCurrency === "UNKNOWN") {
-    const tokenDelta = getWalletTokenDelta(raw, mint, wallet);
-    if (tokenDelta && Math.abs(tokenDelta.delta) > 0) {
-      tokenAmount = Math.abs(tokenDelta.delta);
-    }
+  // Для стратегии нужен именно SOL-объём.
+  // Если Parsed Events не дал валюту, используем изменения балансов.
+  if (quoteCurrency === "UNKNOWN") {
+    const usdcDelta = getUsdcDelta(raw, wallet);
+    const solDelta = getSolDelta(raw, wallet);
 
-    const usdcDelta = getQuoteTokenDelta(raw, USDC_MINT, wallet);
-    if (usdcDelta !== null && Math.abs(usdcDelta) > 0) {
-      const correctDirection =
-        (type === "buy" && usdcDelta < 0) ||
-        (type === "sell" && usdcDelta > 0);
-
-      if (correctDirection) {
-        quoteAmount = Math.abs(usdcDelta);
-        quoteCurrency = "USDC";
-        solAmount = 0;
-      }
-    }
-
-    if (quoteCurrency === "UNKNOWN") {
-      const solDelta = getSolDelta(raw, wallet);
-      if (solDelta !== null && Math.abs(solDelta) > 0) {
-        const correctDirection =
-          (type === "buy" && solDelta < 0) ||
-          (type === "sell" && solDelta > 0);
-
-        if (correctDirection) {
-          solAmount = Math.abs(solDelta);
-          quoteAmount = solAmount;
-          quoteCurrency = "SOL";
-        }
-      }
+    if (type === "buy" && usdcDelta < 0) {
+      quoteAmount = Math.abs(usdcDelta);
+      quoteCurrency = "USDC";
+    } else if (type === "sell" && usdcDelta > 0) {
+      quoteAmount = Math.abs(usdcDelta);
+      quoteCurrency = "USDC";
+    } else if (type === "buy" && solDelta < 0) {
+      solAmount = Math.abs(solDelta);
+      quoteAmount = solAmount;
+      quoteCurrency = "SOL";
+    } else if (type === "sell" && solDelta > 0) {
+      solAmount = Math.abs(solDelta);
+      quoteAmount = solAmount;
+      quoteCurrency = "SOL";
     }
   }
 
-  if (!Number.isFinite(tokenAmount) || tokenAmount <= 0) {
-    throw new Error("не удалось определить объём токенов");
+  if (
+    !Number.isFinite(solAmount) ||
+    !Number.isFinite(tokenAmount) ||
+    tokenAmount <= 0
+  ) {
+    throw new Error("Некорректные объёмы операции");
   }
 
-  if (!Number.isFinite(quoteAmount) || quoteAmount < 0) {
-    throw new Error("некорректный quote amount");
-  }
-
-  // Если объём токенов известен, но quote-валюту определить не удалось,
-  // сохраняем сделку с UNKNOWN. Она попадёт в счётчик неизвестных quote,
-  // но не будет включена в объёмы SOL или USDC.
   return {
     type,
-    signature: transaction.signature,
+    signature: tx.signature,
     wallet,
     timestamp,
     solAmount,
@@ -496,98 +475,72 @@ export async function collectTokenTransactions(mint: string): Promise<{
   trades: NormalizedTrade[];
   creationTime: number;
 }> {
-  // console.log(`\n📚 Ищем покупки и продажи: ${mint}`);
-
   const token = getTokenSignature.get(mint) as
-    { signature: string | null } | undefined;
+    | { signature: string | null }
+    | undefined;
 
   if (!token?.signature) {
     throw new Error("Не найдена signature создания токена");
   }
 
   const creationTime = await getCreationBlockTime(token.signature);
-  const endTime = creationTime + 120;
+  const endTime = creationTime + 5;
 
-  // console.log("Начало:", new Date(creationTime * 1000).toISOString());
-  // console.log("Конец:", new Date(endTime * 1000).toISOString());
+  const result = await heliusScan(mint, creationTime, endTime);
 
-  const trades: NormalizedTrade[] = [];
-  const seenSignatures = new Set<string>();
-  let paginationToken: string | undefined;
-  let pageNumber = 0;
-  let received = 0;
-  let skipped = 0;
-  const skipReasons = new Map<string, number>();
-  let scanStoppedOn: string | undefined;
-
-  do {
-    pageNumber++;
-    if (pageNumber > MAX_PAGES) {
-      throw new Error("Превышен лимит страниц. История собрана не полностью.");
-    }
-
-    const page = await heliusScan(mint, creationTime, endTime, paginationToken);
-    const transactions = page.data ?? [];
-    received += transactions.length;
-    scanStoppedOn = page.scan?.stoppedOn ?? scanStoppedOn;
-
-    for (const transaction of transactions) {
-      if (!transaction.signature || seenSignatures.has(transaction.signature)) continue;
-
-      const blockTime = getBlockTime(transaction);
-      if (blockTime === null) {
-        skipped++;
-        skipReasons.set("нет blockTime", (skipReasons.get("нет blockTime") ?? 0) + 1);
-        seenSignatures.add(transaction.signature);
-        continue;
-      }
-
-      if (blockTime < creationTime || blockTime >= endTime) continue;
-
-      try {
-        const trade = normalizeTrade(transaction, mint);
-        trades.push(trade);
-        seenSignatures.add(transaction.signature);
-      } catch (error) {
-        skipped++;
-        seenSignatures.add(transaction.signature);
-        const reason = error instanceof Error ? error.message : String(error);
-        skipReasons.set(reason, (skipReasons.get(reason) ?? 0) + 1);
-        // console.warn(`⚠️ Пропущена ${transaction.signature}: ${reason}`);
-      }
-    }
-
-    // console.log(`Страница ${pageNumber}: получено ${transactions.length} операций`);
-    paginationToken = page.paginationToken;
-
-    if (!paginationToken && page.scan?.stoppedOn === "budget") {
-      throw new Error(
-        "Helius достиг лимита сканирования. История может быть неполной.",
-      );
-    }
-  } while (paginationToken);
-
-  const buys = trades.filter((trade) => trade.type === "buy");
-  const sells = trades.filter((trade) => trade.type === "sell");
-  const solTrades = trades.filter((trade) => trade.quoteCurrency === "SOL");
-  const usdcTrades = trades.filter((trade) => trade.quoteCurrency === "USDC");
-
-  // console.log("✅ Сбор завершён");
-  // console.log(`Получено операций: ${received}`);
-  // console.log(`Нормализовано сделок: ${trades.length}`);
-  // console.log(`Пропущено операций: ${skipped}`);
-  // console.log(`BUY: ${buys.length}; SELL: ${sells.length}`);
-  // console.log(`Сделок за SOL: ${solTrades.length}; за USDC: ${usdcTrades.length}`);
-
-  if (skipReasons.size > 0) {
-    // console.log("Причины пропусков:");
-    for (const [reason, count] of skipReasons) {
-      // console.log(`  ${reason}: ${count}`);
-    }
+  if (result.paginationToken) {
+    throw new Error("Helius вернул paginationToken: история неполная");
   }
 
-  if (scanStoppedOn) {
-    // console.log(`Helius scan stoppedOn: ${scanStoppedOn}`);
+  const stoppedOn = result.scan?.stoppedOn?.toLowerCase();
+
+  if (
+    stoppedOn &&
+    ["budget", "deadline", "limit", "timeout"].some((value) =>
+      stoppedOn.includes(value),
+    )
+  ) {
+    throw new Error(`Helius остановил неполное сканирование: ${stoppedOn}`);
+  }
+
+  const transactions = result.data;
+
+  if (!Array.isArray(transactions)) {
+    throw new Error("Helius не вернул массив операций");
+  }
+
+  if (
+    typeof result.scan?.scannedTransactions === "number" &&
+    typeof result.scan?.matchedTransactions === "number" &&
+    result.scan.scannedTransactions < result.scan.matchedTransactions
+  ) {
+    throw new Error("Некорректная статистика Helius Scan");
+  }
+
+  const trades: NormalizedTrade[] = [];
+  const signatures = new Set<string>();
+
+  for (const tx of transactions) {
+    if (!tx.signature) {
+      throw new Error("В ответе Helius есть операция без signature");
+    }
+
+    if (signatures.has(tx.signature)) continue;
+    signatures.add(tx.signature);
+
+    const timestamp = getBlockTime(tx);
+
+    if (timestamp === null) {
+      throw new Error(`Нет blockTime у операции ${tx.signature}`);
+    }
+
+    if (timestamp < creationTime || timestamp >= endTime) {
+      continue;
+    }
+
+    // Нормализуем каждую полученную операцию.
+    // Любая ошибка означает отказ от токена.
+    trades.push(normalizeTrade(tx, mint));
   }
 
   return { trades, creationTime };
