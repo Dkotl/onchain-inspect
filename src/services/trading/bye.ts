@@ -1,3 +1,4 @@
+
 import { getBuyTokenAmountFromSolAmount, PUMP_SDK } from "@pump-fun/pump-sdk";
 import {
   NATIVE_MINT,
@@ -16,13 +17,15 @@ import { db } from "../../database/db.js";
 import {
   COMMITMENT,
   connection,
-  POLL_INTERVAL_MS,
   pumpSdk,
   wallet,
 } from "./conections.js";
 import { deleteToken, finishBuy, reserveBuy, resetBuy } from "./db-query.js";
 import { Candidate } from "./types.js";
-import { delay, getSdkSlippage, getTokenBalance } from "./utils.js";
+import { getSdkSlippage, getTokenBalance } from "./utils.js";
+
+const BUY_CONFIRM_TIMEOUT_MS = 2_000;
+const BUY_POLL_INTERVAL_MS = 200;
 
 export async function buyToken(token: Candidate): Promise<void> {
   const reservation = reserveBuy.run(BUY_AMOUNT_SOL, token.mint);
@@ -32,17 +35,13 @@ export async function buyToken(token: Candidate): Promise<void> {
   console.log(`\n🟢 BUY: ${token.symbol ?? token.mint}`);
 
   const mint = new PublicKey(token.mint);
-
   let signature: string | null = null;
 
   try {
     const before = await getTokenBalance(mint);
-
     const mintInfo = await connection.getAccountInfo(mint, COMMITMENT);
 
-    if (!mintInfo) {
-      throw new Error("Mint не найден");
-    }
+    if (!mintInfo) throw new Error("Mint не найден");
 
     const tokenProgram = mintInfo.owner;
 
@@ -60,15 +59,14 @@ export async function buyToken(token: Candidate): Promise<void> {
     ]);
 
     if (state.bondingCurve.complete) {
-      console.warn(
-        `⏭️ BUY пропущен: bonding curve завершена (${token.symbol} ,${token.mint})`,
-      );
-
+      console.warn(`⏭️ BUY пропущен: bonding curve завершена (${token.mint})`);
       deleteToken.run(token.mint);
       return;
     }
 
-    const solAmount = new BN(Math.round(BUY_AMOUNT_SOL * LAMPORTS_PER_SOL));
+    const solAmount = new BN(
+      Math.round(BUY_AMOUNT_SOL * LAMPORTS_PER_SOL),
+    );
 
     const amount = getBuyTokenAmountFromSolAmount({
       global,
@@ -105,7 +103,6 @@ export async function buyToken(token: Candidate): Promise<void> {
     }).compileToV0Message();
 
     const transaction = new VersionedTransaction(message);
-
     transaction.sign([wallet]);
 
     signature = await connection.sendTransaction(transaction, {
@@ -114,20 +111,20 @@ export async function buyToken(token: Candidate): Promise<void> {
       maxRetries: 3,
     });
 
-    // Сразу сохраняем подпись отправленной транзакции.
-    db.prepare(
-      `
+    db.prepare(`
       UPDATE tokens
       SET buy_signature = ?
       WHERE mint = ?
         AND position_status = 'buying'
-    `,
-    ).run(signature, token.mint);
+    `).run(signature, token.mint);
 
     console.log("📨 BUY отправлен:", signature);
 
-    // Ожидаем подтверждения транзакции.
-    while (true) {
+    // Ждём подтверждения не более 2 секунд.
+    const deadline = Date.now() + BUY_CONFIRM_TIMEOUT_MS;
+    let confirmed = false;
+
+    while (Date.now() < deadline) {
       const result = await connection.getSignatureStatuses([signature], {
         searchTransactionHistory: true,
       });
@@ -144,26 +141,32 @@ export async function buyToken(token: Candidate): Promise<void> {
         status?.confirmationStatus === "confirmed" ||
         status?.confirmationStatus === "finalized"
       ) {
+        confirmed = true;
         break;
       }
 
-      await delay(POLL_INTERVAL_MS);
+      await new Promise((resolve) =>
+        setTimeout(resolve, BUY_POLL_INTERVAL_MS),
+      );
     }
 
-    // Получаем фактическое количество купленных токенов.
-    const after = await getTokenBalance(mint);
+    if (!confirmed) {
+      throw new Error(
+        `BUY не подтверждён за ${BUY_CONFIRM_TIMEOUT_MS / 1000} секунды`,
+      );
+    }
 
+    const after = await getTokenBalance(mint);
     const received = after.sub(before);
 
     if (received.lte(new BN(0))) {
       throw new Error(
-        "Транзакция подтверждена, но баланс токенов не увеличился. Требуется ручная сверка.",
+        "BUY подтверждён, но баланс токенов не увеличился. Нужна ручная проверка.",
       );
     }
 
     const openedAt = new Date().toISOString();
 
-    // Записываем успешную покупку.
     finishBuy.run(
       BUY_AMOUNT_SOL,
       received.toString(),
@@ -180,27 +183,14 @@ export async function buyToken(token: Candidate): Promise<void> {
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
 
-    const isSlippageError =
-      message.includes("TooMuchSolRequired") ||
-      message.includes("Error Number: 6002") ||
-      message.includes("0x1772");
-
-    if (isSlippageError && !signature) {
-      console.warn(
-        `⏭️ BUY пропущен: недостаточный slippage (${token.symbol ?? token.mint})`,
-      );
-
-      resetBuy.run(token.mint);
-      return;
-    }
-
     console.error(`❌ Ошибка BUY ${token.mint}:`, message);
 
     if (!signature) {
       resetBuy.run(token.mint);
     } else {
       console.warn(
-        "⚠️ Транзакция отправлена. Статус buying сохранён для проверки.",
+        `⚠️ BUY отправлен (${signature}), но результат не подтверждён. ` +
+        "Позиция оставлена buying для ручной проверки.",
       );
     }
   }
