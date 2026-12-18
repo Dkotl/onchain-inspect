@@ -1,84 +1,89 @@
-import "dotenv/config";
+import {
+  BUY_AMOUNT_SOL,
+  MAX_OPEN_POSITIONS,
+  POSITION_HOLD_MS,
+} from "../../config.js";
 
-import { BUY_AMOUNT_SOL, MAX_OPEN_POSITIONS } from "../../config.js";
+import {
+  countPositions,
+  getCandidates,
+  getOpenPositions,
+  reserveSell,
+} from "./db-query.js";
+
 import { buyToken } from "./bye.js";
-import { wallet } from "./conections.js";
-import { countPositions, getCandidates } from "./db-query.js";
-import { Candidate } from "./types.js";
-import { getSdkSlippage } from "./utils.js";
+import { sellToken } from "./sell.js";
 
-// ======================================================
-// STATE
-// ======================================================
+let isActive = false;
+let isProcessing = false;
 
-let active = false;
-let processing = false;
+export async function startTrading(): Promise<void> {
+  isActive = true;
+}
 
-// ======================================================
-// PROCESS CANDIDATES
-// ======================================================
+export function stopTrading(): void {
+  isActive = false;
+}
+
+async function processDueSales(): Promise<void> {
+  const positions = getOpenPositions.all();
+
+  for (const position of positions) {
+    const openedAt = new Date(position.opened_at).getTime();
+
+    if (!Number.isFinite(openedAt)) {
+      console.error(`Некорректный opened_at для ${position.mint}`);
+      continue;
+    }
+
+    if (Date.now() < openedAt + POSITION_HOLD_MS) {
+      continue;
+    }
+
+    const reserved = reserveSell.run(position.mint);
+
+    if (reserved.changes === 0) continue;
+
+    await sellToken(position.mint);
+  }
+}
 
 export async function processTradeCandidates(): Promise<void> {
-  if (!active || processing) return;
+  if (!isActive || isProcessing) return;
 
-  processing = true;
+  isProcessing = true;
 
   try {
-    const positions = countPositions.get() as {
-      count: number;
-    };
+    await processDueSales();
+
+    const positions = countPositions.get() as { count: number };
 
     let available = MAX_OPEN_POSITIONS - positions.count;
 
     if (available <= 0) return;
 
-    const candidates = getCandidates.all() as Candidate[];
+    const candidates = getCandidates.all();
 
     for (const candidate of candidates) {
-      if (!active || available <= 0) break;
+      if (!isActive || available <= 0) break;
 
-      const current = countPositions.get() as {
-        count: number;
-      };
+      const current = countPositions.get() as { count: number };
 
       if (current.count >= MAX_OPEN_POSITIONS) break;
 
-      await buyToken(candidate);
+      try {
+        await buyToken(candidate);
 
-      const updated = countPositions.get() as {
-        count: number;
-      };
-
-      available = MAX_OPEN_POSITIONS - updated.count;
+        const afterBuy = countPositions.get() as { count: number };
+        available = MAX_OPEN_POSITIONS - afterBuy.count;
+      } catch (error) {
+        console.error(
+          `Ошибка покупки ${candidate.mint}:`,
+          error instanceof Error ? error.message : error,
+        );
+      }
     }
-  } catch (error) {
-    console.error(
-      "Ошибка обработки кандидатов:",
-      error instanceof Error ? error.message : error,
-    );
   } finally {
-    processing = false;
+    isProcessing = false;
   }
-}
-
-// ======================================================
-// START / STOP
-// ======================================================
-
-export function startTrading(): void {
-  if (active) return;
-
-  active = true;
-
-  console.log("\n🚀 BUY MODULE STARTED");
-  console.log("Wallet:", wallet.publicKey.toBase58());
-  console.log("BUY:", BUY_AMOUNT_SOL, "SOL");
-  console.log("Max positions:", MAX_OPEN_POSITIONS);
-  console.log("Slippage:", getSdkSlippage(), "%");
-}
-
-export function stopTrading(): void {
-  active = false;
-
-  console.log("🔴 BUY MODULE STOPPED");
 }

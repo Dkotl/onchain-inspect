@@ -143,8 +143,18 @@ export function saveToken(data: any) {
   return result.changes > 0;
 }
 
-export function saveTokenAnalytics(mint: string, analytics: unknown) {
-  const result = updateAnalytics.run(JSON.stringify(analytics), mint);
+export function saveTokenAnalytics(
+  mint: string,
+  analytics: unknown,
+  trades?: NormalizedTrade[],
+  creationTime?: number,
+) {
+  const payload =
+    trades && typeof creationTime === "number"
+      ? { analytics, trades, creationTime }
+      : analytics;
+
+  const result = updateAnalytics.run(JSON.stringify(payload), mint);
 
   if (result.changes === 0) {
     throw new Error(`Не удалось сохранить аналитику токена ${mint}`);
