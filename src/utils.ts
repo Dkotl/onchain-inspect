@@ -5,8 +5,9 @@ import {
 } from "@solana/spl-token";
 import { PublicKey } from "@solana/web3.js";
 import BN from "bn.js";
-import { SLIPPAGE } from "../../config.js";
-import { COMMITMENT, connection, wallet } from "./conections.js";
+import { SLIPPAGE } from "./config.js";
+import { COMMITMENT, connection } from "./services/connections/connect_rpc.js";
+import { wallet } from "./services/connections/connect_wallet.js";
 
 export function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));

@@ -1,28 +1,33 @@
-import {
-  connectPumpPortal,
-  disconnectPumpPortal,
-} from "./services/pumpportal.js";
+import { CONFIG } from "./config.js";
+import { connectPumpPortal, disconnectPumpPortal } from "./services/connections/connect_pumpportal.js";
+import { inspectNewToken } from "./services/inspect_new_token.js";
+import { sellAllTokens } from "./services/trading/sell_all_wallet_tokens.js";
 
-import {
-  startTokenMonitor,
-  stopTokenMonitor,
-} from "./services/token-monitor.js";
+async function main() {
+  try {
+    await sellAllTokens();
 
-import { db } from "./database/db.js";
+    connectPumpPortal((token) => {
+      void inspectNewToken(token , CONFIG);
+    });
 
-console.log("🚀 Бот запущен");
+    console.log("🟢 Бот запущен. Ожидаем новые токены...");
 
-connectPumpPortal();
+    process.on("SIGINT", () => {
+      console.log("\nОстанавливаем бота...");
 
-startTokenMonitor({ filter: false, trade: false });
+      disconnectPumpPortal();
 
-process.on("SIGINT", () => {
-  console.log("\nОстанавливаем бота...");
+      process.exit(0);
+    });
 
-  stopTokenMonitor();
-  disconnectPumpPortal();
+  } catch (e) {
+    console.error(
+      "❌ Ошибка main:",
+      e instanceof Error ? e.message : e,
+    );
+  }
+}
 
-  db.close();
+main();
 
-  process.exit(0);
-});

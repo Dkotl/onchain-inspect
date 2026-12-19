@@ -1,6 +1,7 @@
-import { connection, wallet } from "./conections.js";
+import { connection } from "../connections/connect_rpc.js";
+import { wallet } from "../connections/connect_wallet.js";
 import { getWalletTokens } from "./get_wallet_tokens.js";
-import { sellToken } from "./sell.js";
+import { sellToken } from "./sell_token.js";
 
 export async function sellAllTokens(): Promise<void> {
   console.log(`👛 Кошелек: ${wallet.publicKey.toBase58()}`);

@@ -1,5 +1,5 @@
-import { TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID } from "@solana/spl-token";
 import { PUMP_SDK } from "@pump-fun/pump-sdk";
+import { TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID } from "@solana/spl-token";
 import {
   ComputeBudgetProgram,
   PublicKey,
@@ -8,8 +8,10 @@ import {
 } from "@solana/web3.js";
 import BN from "bn.js";
 
-import { connection, pumpSdk, wallet } from "./conections.js";
-import { getSdkSlippage, getTokenBalance } from "./utils.js";
+import { getSdkSlippage, getTokenBalance } from "../../utils.js";
+import { pumpSdk } from "../connections/connect_pump_sdk.js";
+import { connection } from "../connections/connect_rpc.js";
+import { wallet } from "../connections/connect_wallet.js";
 
 const SELL_CONFIRM_TIMEOUT_MS = 12_000;
 const SELL_POLL_INTERVAL_MS = 250;

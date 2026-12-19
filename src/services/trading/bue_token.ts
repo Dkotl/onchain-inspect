@@ -12,16 +12,18 @@ import {
   VersionedTransaction,
 } from "@solana/web3.js";
 import BN from "bn.js";
-
 import { BUY_AMOUNT_SOL } from "../../config.js";
-import { COMMITMENT, connection, pumpSdk, wallet } from "./conections.js";
-import { Candidate } from "./types.js";
-import { getSdkSlippage } from "./utils.js";
+import { getSdkSlippage } from "../../utils.js";
+import { pumpSdk } from "../connections/connect_pump_sdk.js";
+import { COMMITMENT, connection } from "../connections/connect_rpc.js";
+import { wallet } from "../connections/connect_wallet.js";
+import { NewTokenEvent } from "./types.js";
+ "../connections/connect_rpc.js";
 
 // Защита от повторной покупки одного mint в рамках процесса
 const buyingTokens = new Set<string>();
 
-export async function buyToken(token: Candidate): Promise<boolean> {
+export async function buyToken(token: NewTokenEvent): Promise<boolean> {
   if (buyingTokens.has(token.mint)) {
     console.log(`⚠️ Покупка ${token.mint} уже выполняется`);
     return false;
