@@ -1,6 +1,8 @@
-import { connection, wallet } from "./conections.js";
+import { connection } from "../connections/connect_rpc.js";
+import { wallet } from "../connections/connect_wallet.js";
+import { delay } from "../lib/utils.js";
 import { getWalletTokens } from "./get_wallet_tokens.js";
-import { sellToken } from "./sell.js";
+import { sellToken } from "./sell_token.js";
 
 export async function sellAllTokens(): Promise<void> {
   console.log(`👛 Кошелек: ${wallet.publicKey.toBase58()}`);
@@ -22,13 +24,14 @@ export async function sellAllTokens(): Promise<void> {
 
   console.log("\n🔥 Начинаем распродажу...");
   for (const t of tokens) {
-    if(t.mint === "A3ay9TSfWZmgnfyrVvRV2y1Q7YWDGiueCb3NqPomJ6ub") {
-console.log()
-      continue
+    if (t.mint === "A3ay9TSfWZmgnfyrVvRV2y1Q7YWDGiueCb3NqPomJ6ub") {
+      console.log();
+      continue;
     }
     try {
       console.log(`Продаем ${t.mint}...`);
       await sellToken(t.mint);
+      await delay(1000); // Небольшая задержка между продажами
     } catch (e) {
       console.error(`❌ Не удалось продать ${t.mint}:`, e);
     }

@@ -5,9 +5,7 @@
   "main": "index.js",
   "type": "module",
   "scripts": {
-    "history": "tsx src/scripts/fetch-token-prices.ts",
-    "analyze": "tsx src/index.ts",
-    "trade": "tsx src/trade.ts",
+    "trade": "tsx src/index.ts",
     "typecheck": "tsc --noEmit"
   },
   "repository": {

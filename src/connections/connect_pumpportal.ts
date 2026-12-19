@@ -1,20 +1,6 @@
 import WebSocket from "ws";
-import { WS_URL } from "../config.js";
-
-export interface NewTokenEvent {
-  mint: string;
-  name: string;
-  symbol: string;
-  traderPublicKey: string;
-  initialBuy: number;
-  solAmount: number;
-  bondingCurveKey: string;
-  vTokensInBondingCurve: number;
-  vSolInBondingCurve: number;
-  marketCapSol: number;
-  signature: string;
-  txType: "create";
-}
+import { WS_PUMP_PORTAL_URL } from "../config/config.js";
+import { NewTokenEvent } from "../lib/types.js";
 
 let ws: WebSocket | undefined;
 let reconnectTimer: NodeJS.Timeout | undefined;
@@ -23,7 +9,7 @@ let reconnectDelay = 1000;
 export function connectPumpPortal(
   onNewToken: (token: NewTokenEvent) => void | Promise<void>,
 ) {
-  ws = new WebSocket(WS_URL);
+  ws = new WebSocket(WS_PUMP_PORTAL_URL);
 
   ws.on("open", () => {
     console.log("🟢 Подключено к PumpPortal");

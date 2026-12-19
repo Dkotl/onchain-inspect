@@ -1,5 +1,5 @@
-import { TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID } from "@solana/spl-token";
 import { PUMP_SDK } from "@pump-fun/pump-sdk";
+import { TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID } from "@solana/spl-token";
 import {
   ComputeBudgetProgram,
   PublicKey,
@@ -8,11 +8,14 @@ import {
 } from "@solana/web3.js";
 import BN from "bn.js";
 
-import { connection, pumpSdk, wallet } from "./conections.js";
-import { getSdkSlippage, getTokenBalance } from "./utils.js";
+import { pumpSdk } from "../connections/connect_pump_sdk.js";
+import { connection } from "../connections/connect_rpc.js";
+import { wallet } from "../connections/connect_wallet.js";
+import { getCachedGlobal } from "../lib/pupm_cache.js";
+import { getSdkSlippage, getTokenBalance } from "../lib/utils.js";
 
 const SELL_CONFIRM_TIMEOUT_MS = 12_000;
-const SELL_POLL_INTERVAL_MS = 250;
+const SELL_POLL_INTERVAL_MS = 6_000;
 const MAX_SELL_ATTEMPTS = 3;
 
 export async function sellToken(
@@ -48,7 +51,7 @@ export async function sellToken(
     }
 
     const [global, sellState] = await Promise.all([
-      pumpSdk.fetchGlobal(),
+      getCachedGlobal(),
       pumpSdk.fetchSellState(mint, wallet.publicKey, tokenProgram),
     ]);
 
@@ -136,7 +139,6 @@ export async function sellToken(
     }
 
     console.log(`✅ Позиция закрыта ${mintString}: ${signature}`);
-
   } catch (error) {
     console.error(
       `❌ Ошибка продажи ${mintString} (попытка ${attempt}):`,
@@ -151,9 +153,7 @@ export async function sellToken(
     }
 
     if (attempt < MAX_SELL_ATTEMPTS) {
-      console.log(
-        `🔄 Токены остались на балансе, повторяем продажу...`,
-      );
+      console.log(`🔄 Токены остались на балансе, повторяем продажу...`);
 
       await new Promise((resolve) => setTimeout(resolve, 1500));
 

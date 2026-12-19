@@ -1,6 +1,7 @@
 import { TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID } from "@solana/spl-token";
-import { connection, wallet } from "./conections.js";
-import { WalletToken } from "./types.js";
+import { connection } from "../connections/connect_rpc.js";
+import { wallet } from "../connections/connect_wallet.js";
+import { WalletToken } from "../lib/types.js";
 
 export async function getWalletTokens(): Promise<WalletToken[]> {
   const [splAccounts, token2022Accounts] = await Promise.all([
