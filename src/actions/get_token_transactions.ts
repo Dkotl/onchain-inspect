@@ -12,6 +12,14 @@ const BUY_INSTRUCTIONS = [
 
 const SELL_INSTRUCTIONS = ["sell", "sell_v2"];
 
+export interface CollectTransactionsParams {
+  mint: string;
+  creationTime: number;
+  heliusApiKey: string;
+  windowSeconds: number;
+  scanLimit: number;
+  timeoutMs: number;
+}
 export interface NormalizedTrade {
   type: "buy" | "sell";
   signature: string;
@@ -23,16 +31,7 @@ export interface NormalizedTrade {
   tokenAmount: number;
 }
 
-export interface CollectTransactionsParams {
-  mint: string;
-  creationSignature: string;
-  creationTime: number;
-  heliusApiKey: string;
-  heliusRpcUrl: string;
-  windowSeconds?: number;
-  scanLimit?: number;
-  timeoutMs?: number;
-}
+
 
 interface ScanTransaction {
   signature: string;
@@ -108,50 +107,6 @@ async function heliusScan(params: {
   }
 
   return (await response.json()) as ScanResponse;
-}
-
-async function getCreationBlockTime(
-  signature: string,
-  heliusRpcUrl: string,
-  timeoutMs: number,
-): Promise<number> {
-  const response = await fetch(heliusRpcUrl, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      jsonrpc: "2.0",
-      id: 1,
-      method: "getTransaction",
-      params: [
-        signature,
-        {
-          encoding: "json",
-          commitment: "confirmed",
-          maxSupportedTransactionVersion: 1,
-        },
-      ],
-    }),
-    signal: AbortSignal.timeout(timeoutMs),
-  });
-
-  if (!response.ok) {
-    throw new Error(`Helius RPC HTTP ${response.status}`);
-  }
-
-  const json = (await response.json()) as {
-    error?: { message?: string };
-    result?: { blockTime?: number | null };
-  };
-
-  if (json.error) {
-    throw new Error(json.error.message ?? "Helius RPC error");
-  }
-
-  if (typeof json.result?.blockTime !== "number") {
-    throw new Error("Не удалось получить blockTime создания токена");
-  }
-
-  return json.result.blockTime;
 }
 
 function asObject(value: unknown): Record<string, any> | null {
@@ -522,20 +477,12 @@ export async function collectTokenTransactions(
 ): Promise<{ trades: NormalizedTrade[] }> {
   const {
     mint,
-    creationSignature,
     creationTime,
     heliusApiKey,
-    heliusRpcUrl,
-    windowSeconds = 5,
-    scanLimit = 100,
-    timeoutMs = 20_000,
+    windowSeconds ,
+    scanLimit ,
+    timeoutMs ,
   } = params;
-
-  if (!mint) throw new Error("Не передан mint токена");
-  if (!creationSignature)
-    throw new Error("Не передана signature создания токена");
-  if (!heliusApiKey) throw new Error("Не передан heliusApiKey");
-  if (!heliusRpcUrl) throw new Error("Не передан heliusRpcUrl");
 
   const endTime = creationTime + windowSeconds;
 

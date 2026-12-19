@@ -18,3 +18,4 @@ export interface WalletToken {
   uiAmount: number;
   decimals: number;
 }
+

@@ -16,10 +16,8 @@ export async function inspectNewToken(
 
     const  {trades}  = await collectTokenTransactions({
       mint: token.mint,
-      creationSignature: token.signature,
       creationTime: tokenCreationTime,
       heliusApiKey: trade_CONFIG.heliusApiKey,
-      heliusRpcUrl: trade_CONFIG.heliusRpcUrl,
       windowSeconds: trade_CONFIG.windowSeconds,
       scanLimit: trade_CONFIG.scanLimit,
       timeoutMs: trade_CONFIG.timeoutMs,
