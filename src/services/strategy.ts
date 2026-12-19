@@ -1,9 +1,8 @@
+import { NormalizedTrade } from "../actions/get_token_transactions.js";
 import {
   STRATEGY_BUYER_SHARE_MAX,
   STRATEGY_BUYS_2_TO_5_MAX,
 } from "../config.js";
-
-import type { NormalizedTrade } from "./analytics.js";
 
 export interface StrategyResult {
   passed: boolean;
@@ -65,8 +64,7 @@ export function checkStrategy(
   }
 
   const largestWalletVolume = Math.max(...walletVolumes.values());
-  const largestBuyerShare =
-    (largestWalletVolume / totalSolVolume) * 100;
+  const largestBuyerShare = (largestWalletVolume / totalSolVolume) * 100;
 
   const buysFrom2To5Seconds = buys.filter((trade) => {
     const seconds = trade.timestamp - creationTime;

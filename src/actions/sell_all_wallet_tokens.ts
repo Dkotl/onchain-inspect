@@ -23,9 +23,9 @@ export async function sellAllTokens(): Promise<void> {
 
   console.log("\n🔥 Начинаем распродажу...");
   for (const t of tokens) {
-    if(t.mint === "A3ay9TSfWZmgnfyrVvRV2y1Q7YWDGiueCb3NqPomJ6ub") {
-console.log()
-      continue
+    if (t.mint === "A3ay9TSfWZmgnfyrVvRV2y1Q7YWDGiueCb3NqPomJ6ub") {
+      console.log();
+      continue;
     }
     try {
       console.log(`Продаем ${t.mint}...`);

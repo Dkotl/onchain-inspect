@@ -1,4 +1,3 @@
-
 import { getBuyTokenAmountFromSolAmount, PUMP_SDK } from "@pump-fun/pump-sdk";
 import {
   NATIVE_MINT,
@@ -12,13 +11,13 @@ import {
   VersionedTransaction,
 } from "@solana/web3.js";
 import BN from "bn.js";
-import { BUY_AMOUNT_SOL } from "../../config.js";
-import { getSdkSlippage } from "../../utils.js";
+import { BUY_AMOUNT_SOL } from "../config.js";
 import { pumpSdk } from "../connections/connect_pump_sdk.js";
 import { COMMITMENT, connection } from "../connections/connect_rpc.js";
 import { wallet } from "../connections/connect_wallet.js";
-import { NewTokenEvent } from "./types.js";
- "../connections/connect_rpc.js";
+import { NewTokenEvent } from "../types.js";
+import { getSdkSlippage } from "../utils.js";
+("../connections/connect_rpc.js");
 
 // Защита от повторной покупки одного mint в рамках процесса
 const buyingTokens = new Set<string>();
@@ -57,9 +56,7 @@ export async function buyToken(token: NewTokenEvent): Promise<boolean> {
       pumpSdk.fetchBuyState(mint, wallet.publicKey, tokenProgram),
     ]);
 
-    const solAmount = new BN(
-      Math.round(BUY_AMOUNT_SOL * LAMPORTS_PER_SOL),
-    );
+    const solAmount = new BN(Math.round(BUY_AMOUNT_SOL * LAMPORTS_PER_SOL));
 
     const amount = getBuyTokenAmountFromSolAmount({
       global,
@@ -109,14 +106,11 @@ export async function buyToken(token: NewTokenEvent): Promise<boolean> {
     console.log("SOL:", BUY_AMOUNT_SOL);
 
     return true;
-
   } catch (error) {
-    const message =
-      error instanceof Error ? error.message : String(error);
+    const message = error instanceof Error ? error.message : String(error);
 
     console.error(`❌ Ошибка BUY ${token.mint}:`, message);
 
     return false;
   }
 }
-

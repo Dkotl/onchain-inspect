@@ -1,6 +1,6 @@
 import WebSocket from "ws";
-import { WS_PUMP_PORTAL_URL } from "../../config.js";
-import { NewTokenEvent } from "../trading/types.js";
+import { WS_PUMP_PORTAL_URL } from "../config.js";
+import { NewTokenEvent } from "../types.js";
 
 let ws: WebSocket | undefined;
 let reconnectTimer: NodeJS.Timeout | undefined;
