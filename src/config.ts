@@ -4,7 +4,7 @@ export const WS_URL = "wss://pumpportal.fun/api/data";
 export const DB_DIR = "data";
 export const DB_FILE = "tokens.db";
 
-export const HELIUS_API_KEY = process.env.HELIUS_API_KEY;
+export const HELIUS_API_KEY = process.env.HELIUS_API_KEY || "";
 export const HELIUS_RPC_URL = HELIUS_API_KEY
   ? `https://mainnet.helius-rpc.com/?api-key=${HELIUS_API_KEY}`
   : "";

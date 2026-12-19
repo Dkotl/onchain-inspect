@@ -1,23 +1,32 @@
 import WebSocket from "ws";
-
 import { WS_URL } from "../config.js";
-import { saveToken } from "../database/db.js";
+
+export interface NewTokenEvent {
+  mint: string;
+  name: string;
+  symbol: string;
+  traderPublicKey: string;
+  initialBuy: number;
+  solAmount: number;
+  bondingCurveKey: string;
+  vTokensInBondingCurve: number;
+  vSolInBondingCurve: number;
+  marketCapSol: number;
+  signature: string;
+  txType: "create";
+}
 
 let ws: WebSocket | undefined;
-
 let reconnectTimer: NodeJS.Timeout | undefined;
 let reconnectDelay = 1000;
 
-const processed = new Set<string>();
-
-export function connectPumpPortal() {
-  // console.log("Подключаемся к PumpPortal...");
-
+export function connectPumpPortal(
+  onNewToken: (token: NewTokenEvent) => void | Promise<void>,
+) {
   ws = new WebSocket(WS_URL);
 
   ws.on("open", () => {
-    // console.log("🟢 Подключено к PumpPortal");
-
+    console.log("🟢 Подключено к PumpPortal");
     reconnectDelay = 1000;
 
     ws?.send(
@@ -25,40 +34,15 @@ export function connectPumpPortal() {
         method: "subscribeNewToken",
       }),
     );
-
-    // console.log("Ожидаем новые токены Pump.fun...");
   });
 
   ws.on("message", (raw) => {
     try {
       const data = JSON.parse(raw.toString());
 
-      if (data.txType !== "create") return;
-      if (!data.mint) return;
+      if (data.txType !== "create" || !data.mint) return;
 
-      if (processed.has(data.mint)) return;
-
-      processed.add(data.mint);
-
-      if (processed.size > 10000) {
-        const first = processed.values().next().value;
-
-        if (first) {
-          processed.delete(first);
-        }
-      }
-
-      const saved = saveToken(data);
-
-      if (saved) {
-        // console.log("\n💾 Токен сохранён:", data.mint);
-      } else {
-        // console.log("\nТокен уже существует:", data.mint);
-      }
-
-      // console.log("\n🆕 НОВЫЙ ТОКЕН PUMP.FUN");
-      // console.log("--------------------------------");
-      // console.log(data);
+      void onNewToken(data as NewTokenEvent);
     } catch (error) {
       console.error("Ошибка обработки сообщения:", error);
     }
@@ -70,11 +54,10 @@ export function connectPumpPortal() {
 
   ws.on("close", () => {
     console.log("🔴 Соединение закрыто. Переподключаемся...");
-
     clearTimeout(reconnectTimer);
 
     reconnectTimer = setTimeout(() => {
-      connectPumpPortal();
+      connectPumpPortal(onNewToken);
     }, reconnectDelay);
 
     reconnectDelay = Math.min(reconnectDelay * 2, 30000);

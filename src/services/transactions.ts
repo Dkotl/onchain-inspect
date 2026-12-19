@@ -1,13 +1,6 @@
-import "dotenv/config";
-
-import { HELIUS_API_KEY, HELIUS_RPC_URL } from "../config.js";
-import { db } from "../database/db.js";
-import type { NormalizedTrade } from "./analytics.js";
-
 const PUMP_PROGRAM_ID = "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P";
 const SOL_MINT = "So11111111111111111111111111111111111111112";
 const USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
-
 const LAMPORTS_PER_SOL = 1_000_000_000;
 
 const BUY_INSTRUCTIONS = [
@@ -18,6 +11,27 @@ const BUY_INSTRUCTIONS = [
 ];
 
 const SELL_INSTRUCTIONS = ["sell", "sell_v2"];
+
+export interface NormalizedTrade {
+  type: "buy" | "sell";
+  signature: string;
+  wallet: string;
+  timestamp: number;
+  solAmount: number;
+  quoteAmount: number;
+  quoteCurrency: "SOL" | "USDC" | "UNKNOWN";
+  tokenAmount: number;
+}
+
+export interface CollectTransactionsParams {
+  mint: string;
+  creationSignature: string;
+  heliusApiKey: string;
+  heliusRpcUrl: string;
+  windowSeconds?: number;
+  scanLimit?: number;
+  timeoutMs?: number;
+}
 
 interface ScanTransaction {
   signature: string;
@@ -52,28 +66,21 @@ interface TokenBalance {
   };
 }
 
-const getTokenSignature = db.prepare(`
-  SELECT signature
-  FROM tokens
-  WHERE mint = ?
-`);
-
-async function heliusScan(
-  mint: string,
-  startTime: number,
-  endTime: number,
-): Promise<ScanResponse> {
-  if (!HELIUS_API_KEY) {
-    throw new Error("Не указан HELIUS_API_KEY");
-  }
-
+async function heliusScan(params: {
+  mint: string;
+  startTime: number;
+  endTime: number;
+  heliusApiKey: string;
+  scanLimit: number;
+  timeoutMs: number;
+}): Promise<ScanResponse> {
   const response = await fetch(
-    `https://mainnet.helius-rpc.com/v1/parsed-events/scan?api-key=${HELIUS_API_KEY}`,
+    `https://mainnet.helius-rpc.com/v1/parsed-events/scan?api-key=${params.heliusApiKey}`,
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        address: mint,
+        address: params.mint,
         match: {
           programs: [
             {
@@ -83,13 +90,13 @@ async function heliusScan(
           ],
         },
         time: {
-          gte: startTime,
-          lt: endTime,
+          gte: params.startTime,
+          lt: params.endTime,
         },
-        limit: 100,
+        limit: params.scanLimit,
         rawTransaction: "json",
       }),
-      signal: AbortSignal.timeout(30_000),
+      signal: AbortSignal.timeout(params.timeoutMs),
     },
   );
 
@@ -102,12 +109,12 @@ async function heliusScan(
   return (await response.json()) as ScanResponse;
 }
 
-async function getCreationBlockTime(signature: string): Promise<number> {
-  if (!HELIUS_API_KEY) {
-    throw new Error("Не указан HELIUS_API_KEY");
-  }
-
-  const response = await fetch(HELIUS_RPC_URL, {
+async function getCreationBlockTime(
+  signature: string,
+  heliusRpcUrl: string,
+  timeoutMs: number,
+): Promise<number> {
+  const response = await fetch(heliusRpcUrl, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -123,7 +130,7 @@ async function getCreationBlockTime(signature: string): Promise<number> {
         },
       ],
     }),
-    signal: AbortSignal.timeout(20_000),
+    signal: AbortSignal.timeout(timeoutMs),
   });
 
   if (!response.ok) {
@@ -284,26 +291,93 @@ function getDecimals(
   throw new Error("Не удалось определить decimals токена");
 }
 
-function getTokenDelta(
-  raw: Record<string, any> | null,
+function resolveTradeParties(
+  tx: ScanTransaction,
   mint: string,
-  wallet: string,
+  type: "buy" | "sell",
   decimals: number,
-): number {
+): { wallet: string; tokenAmount: number } {
+  const parsed = getParsed(tx);
+  const parsedData = parsed?.summary?.parsedData;
+
+  if (parsedData) {
+    const outAmt = Number(parsedData.actual_out_amount);
+    const inAmt = Number(parsedData.in_amount);
+    const trader =
+      parsedData.user ??
+      parsedData.trader ??
+      parsedData.buyer ??
+      parsedData.seller;
+
+    if (type === "buy" && parsedData.output_mint === mint && outAmt > 0) {
+      return {
+        wallet: typeof trader === "string" ? trader : getWallet(tx),
+        tokenAmount: outAmt / Math.pow(10, decimals),
+      };
+    }
+
+    if (type === "sell" && parsedData.input_mint === mint && inAmt > 0) {
+      return {
+        wallet: typeof trader === "string" ? trader : getWallet(tx),
+        tokenAmount: inAmt / Math.pow(10, decimals),
+      };
+    }
+  }
+
+  const raw = getRaw(tx);
   if (!raw) throw new Error("Нет raw transaction");
 
-  const amount = (field: "preTokenBalances" | "postTokenBalances") =>
-    getBalances(raw, field)
-      .filter((item) => item.mint === mint && item.owner === wallet)
-      .reduce(
-        (sum, item) => sum + Number(item.uiTokenAmount?.amount ?? 0),
-        0,
-      );
+  const deltas = new Map<string, number>();
 
-  return (
-    (amount("postTokenBalances") - amount("preTokenBalances")) /
-    Math.pow(10, decimals)
-  );
+  for (const item of getBalances(raw, "preTokenBalances")) {
+    if (item.mint !== mint || !item.owner) continue;
+    deltas.set(
+      item.owner,
+      (deltas.get(item.owner) ?? 0) - Number(item.uiTokenAmount?.amount ?? 0),
+    );
+  }
+
+  for (const item of getBalances(raw, "postTokenBalances")) {
+    if (item.mint !== mint || !item.owner) continue;
+    deltas.set(
+      item.owner,
+      (deltas.get(item.owner) ?? 0) + Number(item.uiTokenAmount?.amount ?? 0),
+    );
+  }
+
+  const feePayer = getWallet(tx);
+  const feePayerDelta = deltas.get(feePayer) ?? 0;
+
+  if (feePayerDelta !== 0) {
+    if (type === "buy" && feePayerDelta < 0) {
+      throw new Error("Направление token balance не соответствует BUY");
+    }
+    if (type === "sell" && feePayerDelta > 0) {
+      throw new Error("Направление token balance не соответствует SELL");
+    }
+
+    return {
+      wallet: feePayer,
+      tokenAmount: Math.abs(feePayerDelta) / Math.pow(10, decimals),
+    };
+  }
+
+  for (const [owner, rawDelta] of deltas.entries()) {
+    if (type === "buy" && rawDelta > 0) {
+      return {
+        wallet: owner,
+        tokenAmount: rawDelta / Math.pow(10, decimals),
+      };
+    }
+    if (type === "sell" && rawDelta < 0) {
+      return {
+        wallet: owner,
+        tokenAmount: Math.abs(rawDelta) / Math.pow(10, decimals),
+      };
+    }
+  }
+
+  throw new Error("Нулевое изменение баланса токена");
 }
 
 function getSolDelta(
@@ -368,27 +442,12 @@ function normalizeTrade(
     throw new Error("Нет blockTime");
   }
 
-  const wallet = getWallet(tx);
   const raw = getRaw(tx);
   const parsed = getParsed(tx);
   const parsedData = parsed?.summary?.parsedData;
 
   const decimals = getDecimals(tx, mint, raw);
-  const tokenDelta = getTokenDelta(raw, mint, wallet, decimals);
-
-  if (tokenDelta === 0) {
-    throw new Error("Нулевое изменение баланса токена");
-  }
-
-  if (type === "buy" && tokenDelta < 0) {
-    throw new Error("Направление token balance не соответствует BUY");
-  }
-
-  if (type === "sell" && tokenDelta > 0) {
-    throw new Error("Направление token balance не соответствует SELL");
-  }
-
-  const tokenAmount = Math.abs(tokenDelta);
+  const { wallet, tokenAmount } = resolveTradeParties(tx, mint, type, decimals);
 
   let solAmount = 0;
   let quoteAmount = 0;
@@ -428,8 +487,6 @@ function normalizeTrade(
     }
   }
 
-  // Для стратегии нужен именно SOL-объём.
-  // Если Parsed Events не дал валюту, используем изменения балансов.
   if (quoteCurrency === "UNKNOWN") {
     const usdcDelta = getUsdcDelta(raw, wallet);
     const solDelta = getSolDelta(raw, wallet);
@@ -471,22 +528,42 @@ function normalizeTrade(
   };
 }
 
-export async function collectTokenTransactions(mint: string): Promise<{
+export async function collectTokenTransactions(
+  params: CollectTransactionsParams,
+): Promise<{
   trades: NormalizedTrade[];
   creationTime: number;
 }> {
-  const token = getTokenSignature.get(mint) as
-    | { signature: string | null }
-    | undefined;
+  const {
+    mint,
+    creationSignature,
+    heliusApiKey,
+    heliusRpcUrl,
+    windowSeconds = 5,
+    scanLimit = 100,
+    timeoutMs = 20_000,
+  } = params;
 
-  if (!token?.signature) {
-    throw new Error("Не найдена signature создания токена");
-  }
+  if (!mint) throw new Error("Не передан mint токена");
+  if (!creationSignature) throw new Error("Не передана signature создания токена");
+  if (!heliusApiKey) throw new Error("Не передан heliusApiKey");
+  if (!heliusRpcUrl) throw new Error("Не передан heliusRpcUrl");
 
-  const creationTime = await getCreationBlockTime(token.signature);
-  const endTime = creationTime + 5;
+  const creationTime = await getCreationBlockTime(
+    creationSignature,
+    heliusRpcUrl,
+    timeoutMs,
+  );
+  const endTime = creationTime + windowSeconds;
 
-  const result = await heliusScan(mint, creationTime, endTime);
+  const result = await heliusScan({
+    mint,
+    startTime: creationTime,
+    endTime,
+    heliusApiKey,
+    scanLimit,
+    timeoutMs,
+  });
 
   if (result.paginationToken) {
     throw new Error("Helius вернул paginationToken: история неполная");
@@ -538,8 +615,6 @@ export async function collectTokenTransactions(mint: string): Promise<{
       continue;
     }
 
-    // Нормализуем каждую полученную операцию.
-    // Любая ошибка означает отказ от токена.
     trades.push(normalizeTrade(tx, mint));
   }
 
