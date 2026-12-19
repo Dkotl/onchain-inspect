@@ -11,10 +11,11 @@ import BN from "bn.js";
 import { pumpSdk } from "../connections/connect_pump_sdk.js";
 import { connection } from "../connections/connect_rpc.js";
 import { wallet } from "../connections/connect_wallet.js";
-import { getSdkSlippage, getTokenBalance } from "../utils.js";
+import { getCachedGlobal } from "../lib/pupm_cache.js";
+import { getSdkSlippage, getTokenBalance } from "../lib/utils.js";
 
 const SELL_CONFIRM_TIMEOUT_MS = 12_000;
-const SELL_POLL_INTERVAL_MS = 250;
+const SELL_POLL_INTERVAL_MS = 6_000;
 const MAX_SELL_ATTEMPTS = 3;
 
 export async function sellToken(
@@ -50,7 +51,7 @@ export async function sellToken(
     }
 
     const [global, sellState] = await Promise.all([
-      pumpSdk.fetchGlobal(),
+      getCachedGlobal(),
       pumpSdk.fetchSellState(mint, wallet.publicKey, tokenProgram),
     ]);
 

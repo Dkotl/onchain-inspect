@@ -1,13 +1,13 @@
 import {
-  TOKEN_2022_PROGRAM_ID,
-  TOKEN_PROGRAM_ID,
-  getAssociatedTokenAddress,
+    TOKEN_2022_PROGRAM_ID,
+    TOKEN_PROGRAM_ID,
+    getAssociatedTokenAddress,
 } from "@solana/spl-token";
 import { PublicKey } from "@solana/web3.js";
 import BN from "bn.js";
-import { SLIPPAGE } from "./config.js";
-import { COMMITMENT, connection } from "./connections/connect_rpc.js";
-import { wallet } from "./connections/connect_wallet.js";
+import { SLIPPAGE } from "../config/config.js";
+import { COMMITMENT, connection } from "../connections/connect_rpc.js";
+import { wallet } from "../connections/connect_wallet.js";
 
 export function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));

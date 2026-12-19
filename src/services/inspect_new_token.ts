@@ -1,10 +1,10 @@
 import { buyToken } from "../actions/bue_token.js";
-import { collectTokenTransactions } from "../actions/get_token_transactions.js";
 import { sellToken } from "../actions/sell_token.js";
-import { CONFIG } from "../config.js";
-import { NewTokenEvent } from "../types.js";
-import { delay } from "../utils.js";
-import { checkStrategy } from "./strategy.js";
+import { CONFIG } from "../config/config.js";
+import { NewTokenEvent } from "../lib/types.js";
+import { delay } from "../lib/utils.js";
+import { checkStrategy } from "../strategy/strategy.js";
+import { collectTokenTransactions } from "./get_token_transactions.js";
 
 export async function inspectNewToken(
   token: NewTokenEvent,
@@ -18,9 +18,7 @@ export async function inspectNewToken(
       mint: token.mint,
       creationTime: tokenCreationTime,
       heliusApiKey: trade_CONFIG.heliusApiKey,
-      windowSeconds: trade_CONFIG.windowSeconds,
-      scanLimit: trade_CONFIG.scanLimit,
-      timeoutMs: trade_CONFIG.timeoutMs,
+      windowSeconds: trade_CONFIG.buyDelayMs / 1000,
     });
 
     const result = checkStrategy(trades, tokenCreationTime);
@@ -34,7 +32,7 @@ export async function inspectNewToken(
 
     const candidate = token;
 
-    await buyToken(candidate);
+    await buyToken(candidate , trade_CONFIG.buyAmountSol);
 
     console.log(
       `⏱ Ожидаем ${trade_CONFIG.sellDelayMs / 1000} секунд до продажи: ${token.symbol}`,

@@ -1,8 +1,8 @@
-import { NormalizedTrade } from "../actions/get_token_transactions.js";
 import {
   STRATEGY_BUYER_SHARE_MAX,
   STRATEGY_BUYS_2_TO_5_MAX,
-} from "../config.js";
+} from "../config/config.js";
+import { NormalizedTrade } from "../lib/types.js";
 
 export interface StrategyResult {
   passed: boolean;

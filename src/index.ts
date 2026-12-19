@@ -1,5 +1,5 @@
 import { sellAllTokens } from "./actions/sell_all_wallet_tokens.js";
-import { CONFIG } from "./config.js";
+import { CONFIG } from "./config/config.js";
 import {
   connectPumpPortal,
   disconnectPumpPortal,
@@ -11,6 +11,7 @@ async function main() {
     await sellAllTokens();
 
     connectPumpPortal((token) => {
+      console.log(`\n🔔 Новый токен: ${token.symbol} (${token.mint})`);
       void inspectNewToken(token, CONFIG);
     });
 

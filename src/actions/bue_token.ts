@@ -11,25 +11,17 @@ import {
   VersionedTransaction,
 } from "@solana/web3.js";
 import BN from "bn.js";
-import { BUY_AMOUNT_SOL } from "../config.js";
 import { pumpSdk } from "../connections/connect_pump_sdk.js";
 import { COMMITMENT, connection } from "../connections/connect_rpc.js";
 import { wallet } from "../connections/connect_wallet.js";
-import { NewTokenEvent } from "../types.js";
-import { getSdkSlippage } from "../utils.js";
+import { getCachedFeeConfig, getCachedGlobal } from "../lib/pupm_cache.js";
+import { NewTokenEvent } from "../lib/types.js";
+import { getSdkSlippage } from "../lib/utils.js";
 ("../connections/connect_rpc.js");
 
 // Защита от повторной покупки одного mint в рамках процесса
-const buyingTokens = new Set<string>();
 
-export async function buyToken(token: NewTokenEvent): Promise<boolean> {
-  if (buyingTokens.has(token.mint)) {
-    console.log(`⚠️ Покупка ${token.mint} уже выполняется`);
-    return false;
-  }
-
-  buyingTokens.add(token.mint);
-
+export async function buyToken(token: NewTokenEvent,buyAmountSol: number): Promise<boolean> {
   console.log(`\n🟢 BUY: ${token.symbol ?? token.mint}`);
 
   const mint = new PublicKey(token.mint);
@@ -50,13 +42,17 @@ export async function buyToken(token: NewTokenEvent): Promise<boolean> {
       throw new Error("Неизвестная token program");
     }
 
-    const [global, feeConfig, state] = await Promise.all([
-      pumpSdk.fetchGlobal(),
-      pumpSdk.fetchFeeConfig(),
-      pumpSdk.fetchBuyState(mint, wallet.publicKey, tokenProgram),
+     const [global, feeConfig, state] = await Promise.all([
+      getCachedGlobal(),
+      getCachedFeeConfig(),
+      pumpSdk.fetchBuyState(
+        mint,
+        wallet.publicKey,
+        tokenProgram,
+      ),
     ]);
 
-    const solAmount = new BN(Math.round(BUY_AMOUNT_SOL * LAMPORTS_PER_SOL));
+    const solAmount = new BN(Math.round(buyAmountSol * LAMPORTS_PER_SOL));
 
     const amount = getBuyTokenAmountFromSolAmount({
       global,
@@ -103,7 +99,7 @@ export async function buyToken(token: NewTokenEvent): Promise<boolean> {
     console.log("📨 BUY отправлен:", signature);
     console.log("Token:", token.symbol ?? token.mint);
     console.log("Estimated Amount:", amount.toString());
-    console.log("SOL:", BUY_AMOUNT_SOL);
+    console.log("SOL:", buyAmountSol);
 
     return true;
   } catch (error) {

@@ -19,3 +19,13 @@ export interface WalletToken {
   decimals: number;
 }
 
+export interface NormalizedTrade {
+  type: "buy" | "sell";
+  signature: string;
+  wallet: string;
+  timestamp: number;
+  solAmount: number;
+  quoteAmount: number;
+  quoteCurrency: "SOL" | "USDC" | "UNKNOWN";
+  tokenAmount: number;
+}

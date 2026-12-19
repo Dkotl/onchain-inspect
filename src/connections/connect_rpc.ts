@@ -1,5 +1,5 @@
 import { Commitment, Connection } from "@solana/web3.js";
-import { HELIUS_RPC_URL } from "../config.js";
+import { HELIUS_RPC_URL } from "../config/config.js";
 export const COMMITMENT: Commitment = "confirmed";
 
 if (!HELIUS_RPC_URL) {

@@ -1,5 +1,6 @@
 import { connection } from "../connections/connect_rpc.js";
 import { wallet } from "../connections/connect_wallet.js";
+import { delay } from "../lib/utils.js";
 import { getWalletTokens } from "./get_wallet_tokens.js";
 import { sellToken } from "./sell_token.js";
 
@@ -30,6 +31,7 @@ export async function sellAllTokens(): Promise<void> {
     try {
       console.log(`Продаем ${t.mint}...`);
       await sellToken(t.mint);
+      await delay(1000); // Небольшая задержка между продажами
     } catch (e) {
       console.error(`❌ Не удалось продать ${t.mint}:`, e);
     }

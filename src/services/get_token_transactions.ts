@@ -1,3 +1,5 @@
+import { NormalizedTrade } from "../lib/types.js";
+
 const PUMP_PROGRAM_ID = "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P";
 const SOL_MINT = "So11111111111111111111111111111111111111112";
 const USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
@@ -17,21 +19,7 @@ export interface CollectTransactionsParams {
   creationTime: number;
   heliusApiKey: string;
   windowSeconds: number;
-  scanLimit: number;
-  timeoutMs: number;
 }
-export interface NormalizedTrade {
-  type: "buy" | "sell";
-  signature: string;
-  wallet: string;
-  timestamp: number;
-  solAmount: number;
-  quoteAmount: number;
-  quoteCurrency: "SOL" | "USDC" | "UNKNOWN";
-  tokenAmount: number;
-}
-
-
 
 interface ScanTransaction {
   signature: string;
@@ -480,8 +468,6 @@ export async function collectTokenTransactions(
     creationTime,
     heliusApiKey,
     windowSeconds ,
-    scanLimit ,
-    timeoutMs ,
   } = params;
 
   const endTime = creationTime + windowSeconds;
@@ -491,8 +477,8 @@ export async function collectTokenTransactions(
     startTime: creationTime,
     endTime,
     heliusApiKey,
-    scanLimit,
-    timeoutMs,
+    scanLimit: 100,
+    timeoutMs: 20_000,
   });
 
   if (result.paginationToken) {
