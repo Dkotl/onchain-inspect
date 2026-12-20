@@ -1,5 +1,6 @@
 import {
   closeDb,
+  getAllTokens,
   saveToken,
   updateTokenTransactions,
 } from "./database/db.js";
@@ -15,6 +16,8 @@ const seenMints = new Set<string>();
 
 async function main() {
   try {
+    // const tokens = getAllTokens();
+    // console.log(tokens)
     connectPumpPortal(async (token) => {
       if (seenMints.has(token.mint)) return;
       seenMints.add(token.mint);

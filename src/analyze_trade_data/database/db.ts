@@ -55,6 +55,14 @@ export function updateTokenTransactions(
   });
 }
 
+export function getAllTokens(){
+  const stmt = db.prepare(`
+    SELECT mint, init_date, token_json, transactions_list
+    FROM tokens
+  `);
+  return stmt.all();
+}
+
 export function closeDb(): void {
   db.close();
 }
