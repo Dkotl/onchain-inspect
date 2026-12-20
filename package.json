@@ -7,7 +7,7 @@
   "scripts": {
     "trade": "tsx src/index.ts",
     "collect": "tsx src/analyze_trade_data/collect.ts",
-    "optimize": "tsx src/analyze_trade_data/optimize.ts data/tokens.db",
+    "optimize": "tsx src/analyze_trade_data/optimize.ts",
     "typecheck": "tsc --noEmit"
   },
   "repository": {
