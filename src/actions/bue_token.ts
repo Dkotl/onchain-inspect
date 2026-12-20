@@ -21,7 +21,10 @@ import { getSdkSlippage } from "../lib/utils.js";
 
 // Защита от повторной покупки одного mint в рамках процесса
 
-export async function buyToken(token: NewTokenEvent,buyAmountSol: number): Promise<boolean> {
+export async function buyToken(
+  token: NewTokenEvent,
+  buyAmountSol: number,
+): Promise<boolean> {
   console.log(`\n🟢 BUY: ${token.symbol ?? token.mint}`);
 
   const mint = new PublicKey(token.mint);
@@ -42,14 +45,10 @@ export async function buyToken(token: NewTokenEvent,buyAmountSol: number): Promi
       throw new Error("Неизвестная token program");
     }
 
-     const [global, feeConfig, state] = await Promise.all([
+    const [global, feeConfig, state] = await Promise.all([
       getCachedGlobal(),
       getCachedFeeConfig(),
-      pumpSdk.fetchBuyState(
-        mint,
-        wallet.publicKey,
-        tokenProgram,
-      ),
+      pumpSdk.fetchBuyState(mint, wallet.publicKey, tokenProgram),
     ]);
 
     const solAmount = new BN(Math.round(buyAmountSol * LAMPORTS_PER_SOL));
