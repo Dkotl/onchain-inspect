@@ -1,7 +1,9 @@
 
 import Database from 'better-sqlite3';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import { Worker } from 'node:worker_threads';
 
 type Trade = {
   type: 'buy' | 'sell';
@@ -71,14 +73,17 @@ type Evaluation = {
   testDiagnostics: Diagnostics;
 };
 
+type WorkerMessage = {
+  id: number;
+  results?: Evaluation[];
+  error?: string;
+};
+
 const DB_PATH = process.argv[2] ?? './data/tokens.db';
 const OUT_DIR = path.resolve('./optimizer-results');
 
 const CONFIG = {
   trainFraction: 0.70,
-
-  // Не отбрасываем комбинации по минимальному количеству сделок.
-  // Все результаты сохраняются, но малые выборки нужно оценивать осторожно.
 
   feePerSidePct: 1.0,
   slippagePerSideBps: 100,
@@ -87,10 +92,16 @@ const CONFIG = {
   maxEntryDelaySec: 15,
   quoteCurrency: 'SOL',
 
-  // Не использовать первую сделку как временную точку отсчёта.
   creationTimeOnly: true,
 
   topResults: 100,
+
+  // Размер пакета комбинаций для одного Worker.
+  batchSize: 100,
+
+  // По умолчанию оставляем одно ядро системе.
+  // Можно переопределить через WORKERS=4.
+  workers: Number(process.env.WORKERS ?? 0),
 };
 
 const GRID = {
@@ -156,7 +167,6 @@ function loadTokens(dbPath: string): TokenData[] {
         }))
         .sort((a, b) => a.timestamp - b.timestamp);
 
-      // Только фактическое время создания.
       const createdAt =
         Number(row.init_date) ||
         Number(meta.timestamp) ||
@@ -171,220 +181,6 @@ function loadTokens(dbPath: string): TokenData[] {
   } finally {
     db.close();
   }
-}
-
-function price(t: Trade): number {
-  return t.solAmount / t.tokenAmount;
-}
-
-function executionPrice(
-  rawPrice: number,
-  side: 'buy' | 'sell',
-  sizeSol: number
-): number {
-  const bps =
-    CONFIG.slippagePerSideBps +
-    CONFIG.sizeImpactBpsPerSol * sizeSol;
-
-  const slip = bps / 10000;
-
-  return side === 'buy'
-    ? rawPrice * (1 + slip)
-    : rawPrice * (1 - slip);
-}
-
-function checkSignal(
-  token: TokenData,
-  p: Params,
-  diagnostics: Diagnostics
-): boolean {
-  const start = token.createdAt;
-
-  const concentrationTrades = token.trades.filter(t =>
-    t.type === 'buy' &&
-    t.timestamp >= start &&
-    t.timestamp <= start + p.concentrationWindowSec
-  );
-
-  const walletVolumes = new Map<string, number>();
-
-  for (const t of concentrationTrades) {
-    walletVolumes.set(
-      t.wallet,
-      (walletVolumes.get(t.wallet) ?? 0) + t.solAmount
-    );
-  }
-
-  const totalVolume = [...walletVolumes.values()]
-    .reduce((a, b) => a + b, 0);
-
-  // Если покупок нет, невозможно вычислить концентрацию.
-  if (totalVolume <= 0) {
-    diagnostics.failedConcentration++;
-    return false;
-  }
-
-  const largestShare =
-    Math.max(...walletVolumes.values()) / totalVolume;
-
-  if (largestShare > p.concentrationMax) {
-    diagnostics.failedConcentration++;
-    return false;
-  }
-
-  const buys = token.trades.filter(t =>
-    t.type === 'buy' &&
-    t.timestamp >= start + p.countWindowStartSec &&
-    t.timestamp <= start + p.countWindowEndSec
-  ).length;
-
-  if (buys < p.buyCountMin || buys > p.buyCountMax) {
-    diagnostics.failedBuyCount++;
-    return false;
-  }
-
-  diagnostics.passedSignal++;
-  return true;
-}
-
-function simulateToken(
-  token: TokenData,
-  p: Params,
-  diagnostics: Diagnostics
-): number | null {
-  if (!checkSignal(token, p, diagnostics)) {
-    return null;
-  }
-
-  const entryTime = token.createdAt + p.entrySec;
-
-  // Используем первую наблюдаемую рыночную сделку после запланированного входа.
-  const entryTrade = token.trades.find(t =>
-    t.timestamp >= entryTime &&
-    t.timestamp <= entryTime + CONFIG.maxEntryDelaySec
-  );
-
-  if (!entryTrade) {
-    diagnostics.noEntry++;
-    return null;
-  }
-
-  const rawBuyPrice = price(entryTrade);
-  const buyPrice = executionPrice(rawBuyPrice, 'buy', p.sizeSol);
-
-  if (!Number.isFinite(buyPrice) || buyPrice <= 0) {
-    diagnostics.invalidPrice++;
-    return null;
-  }
-
-  const tokenQty = p.sizeSol / buyPrice;
-  const fee = CONFIG.feePerSidePct / 100;
-
-  const entryCost = p.sizeSol * (1 + fee);
-
-  // Время выхода отсчитывается от фактического времени входа.
-  const exitTime = entryTrade.timestamp + p.holdSec;
-
-  const exitTrade = token.trades.find(t =>
-    t.timestamp >= exitTime &&
-    t.timestamp <= exitTime + p.maxExitDelaySec
-  );
-
-  if (!exitTrade) {
-    diagnostics.noExit++;
-    return null;
-  }
-
-  const rawSellPrice = price(exitTrade);
-  const sellPrice = executionPrice(rawSellPrice, 'sell', p.sizeSol);
-
-  if (!Number.isFinite(sellPrice) || sellPrice <= 0) {
-    diagnostics.invalidPrice++;
-    return null;
-  }
-
-  const grossOut = tokenQty * sellPrice;
-  const netOut = grossOut * (1 - fee);
-
-  diagnostics.completed++;
-
-  return netOut - entryCost;
-}
-
-function emptyDiagnostics(total: number): Diagnostics {
-  return {
-    total,
-    failedConcentration: 0,
-    failedBuyCount: 0,
-    passedSignal: 0,
-    noEntry: 0,
-    noExit: 0,
-    invalidPrice: 0,
-    completed: 0,
-  };
-}
-
-function calculateMetrics(
-  pnls: number[],
-  sizeSol: number
-): Metrics {
-  const wins = pnls.filter(x => x > 0);
-  const losses = pnls.filter(x => x < 0);
-
-  const grossWin = wins.reduce((a, b) => a + b, 0);
-  const grossLoss = Math.abs(losses.reduce((a, b) => a + b, 0));
-
-  let equity = 0;
-  let peak = 0;
-  let maxDrawdown = 0;
-
-  for (const pnl of pnls) {
-    equity += pnl;
-    peak = Math.max(peak, equity);
-    maxDrawdown = Math.max(maxDrawdown, peak - equity);
-  }
-
-  const netPnlSol = pnls.reduce((a, b) => a + b, 0);
-  const invested = pnls.length * sizeSol;
-
-  return {
-    trades: pnls.length,
-    wins: wins.length,
-    losses: losses.length,
-    winRate: pnls.length ? wins.length / pnls.length : 0,
-    netPnlSol,
-    roiPct: invested ? netPnlSol / invested * 100 : 0,
-    profitFactor: grossLoss
-      ? grossWin / grossLoss
-      : grossWin > 0 ? Infinity : 0,
-    maxDrawdownPct: invested
-      ? maxDrawdown / invested * 100
-      : 0,
-    avgPnlSol: pnls.length
-      ? netPnlSol / pnls.length
-      : 0,
-  };
-}
-
-function evaluate(
-  tokens: TokenData[],
-  p: Params
-): { metrics: Metrics; diagnostics: Diagnostics } {
-  const diagnostics = emptyDiagnostics(tokens.length);
-  const pnls: number[] = [];
-
-  for (const token of tokens) {
-    const pnl = simulateToken(token, p, diagnostics);
-
-    if (pnl !== null && Number.isFinite(pnl)) {
-      pnls.push(pnl);
-    }
-  }
-
-  return {
-    metrics: calculateMetrics(pnls, p.sizeSol),
-    diagnostics,
-  };
 }
 
 function* combinations<T extends Record<string, any>>(
@@ -410,6 +206,90 @@ function* combinations<T extends Record<string, any>>(
   yield* walk(0);
 }
 
+function getCpuCount(): number {
+  return typeof os.availableParallelism === 'function'
+    ? os.availableParallelism()
+    : os.cpus().length;
+}
+
+function getWorkerCount(totalBatches: number): number {
+  const cpuCount = getCpuCount();
+
+  const requested = CONFIG.workers > 0
+    ? Math.floor(CONFIG.workers)
+    : Math.max(1, cpuCount - 1);
+
+  return Math.max(1, Math.min(requested, totalBatches));
+}
+
+function formatDuration(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds < 0) {
+    return '--:--:--';
+  }
+
+  const s = Math.floor(seconds);
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const sec = s % 60;
+
+  return [
+    String(h).padStart(2, '0'),
+    String(m).padStart(2, '0'),
+    String(sec).padStart(2, '0'),
+  ].join(':');
+}
+
+// Красивый прогресс-бар.
+function renderProgress(
+  completed: number,
+  total: number,
+  startedAt: number,
+  activeWorkers: number
+): void {
+  const elapsed = (Date.now() - startedAt) / 1000;
+
+  const percent = total > 0
+    ? Math.min(1, Math.max(0, completed / total))
+    : 1;
+
+  const speed = elapsed > 0
+    ? completed / elapsed
+    : 0;
+
+  const remaining = Math.max(0, total - completed);
+
+  const eta = speed > 0
+    ? remaining / speed
+    : 0;
+
+  const width = 30;
+  const filled = Math.round(width * percent);
+
+  const bar =
+    '█'.repeat(filled) +
+    '░'.repeat(width - filled);
+
+  const percentText = `${(percent * 100).toFixed(1)}%`;
+
+  const completedText = completed.toLocaleString('en-US');
+  const totalText = total.toLocaleString('en-US');
+
+  const speedText = speed.toLocaleString('en-US', {
+    maximumFractionDigits: 0,
+  });
+
+  const line =
+    `  ${bar} ${percentText.padStart(5)} ` +
+    `│ ${completedText} / ${totalText} ` +
+    `│ ${speedText} combos/s ` +
+    `│ Elapsed ${formatDuration(elapsed)} ` +
+    `│ ETA ${formatDuration(eta)} ` +
+    `│ Workers ${activeWorkers}`;
+
+  // Очистить предыдущую строку и вывести новую.
+  process.stdout.write(`\r\x1b[2K${line}`);
+}
+
 function csvEscape(value: unknown): string {
   const s = String(value ?? '');
 
@@ -418,7 +298,152 @@ function csvEscape(value: unknown): string {
     : s;
 }
 
-function main() {
+function makeBatches(
+  params: Params[],
+  batchSize: number
+): Params[][] {
+  const batches: Params[][] = [];
+
+  for (let i = 0; i < params.length; i += batchSize) {
+    batches.push(params.slice(i, i + batchSize));
+  }
+
+  return batches;
+}
+
+function runWorkerPool(
+  train: TokenData[],
+  test: TokenData[],
+  batches: Params[][],
+  workerCount: number
+): Promise<Evaluation[]> {
+  const workers: Worker[] = [];
+  const results: Evaluation[] = [];
+
+  let nextBatch = 0;
+  let completed = 0;
+  let activeWorkers = workerCount;
+  let settled = false;
+
+  const startedAt = Date.now();
+  const total = batches.reduce((sum, batch) => sum + batch.length, 0);
+
+  return new Promise((resolve, reject) => {
+    const fail = (error: Error) => {
+      if (settled) return;
+      settled = true;
+
+      for (const worker of workers) {
+        void worker.terminate();
+      }
+
+      reject(error);
+    };
+
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+
+      process.stdout.write('\n');
+
+      Promise.all(workers.map(worker => worker.terminate()))
+        .then(() => resolve(results))
+        .catch(error => reject(error));
+    };
+
+    const dispatch = (worker: Worker) => {
+      if (nextBatch >= batches.length) {
+        activeWorkers--;
+        renderProgress(completed, total, startedAt, activeWorkers);
+
+        if (activeWorkers === 0) {
+          finish();
+        }
+
+        return;
+      }
+
+      const id = nextBatch++;
+
+      worker.postMessage({
+        id,
+        params: batches[id],
+      });
+    };
+
+    try {
+      for (let i = 0; i < workerCount; i++) {
+        const worker = new Worker(
+          new URL('./optimize.worker.ts', import.meta.url),
+          {
+            execArgv: ['--import', 'tsx'],
+            workerData: {
+              train,
+              test,
+              config: {
+                feePerSidePct: CONFIG.feePerSidePct,
+                slippagePerSideBps: CONFIG.slippagePerSideBps,
+                sizeImpactBpsPerSol: CONFIG.sizeImpactBpsPerSol,
+                maxEntryDelaySec: CONFIG.maxEntryDelaySec,
+                quoteCurrency: CONFIG.quoteCurrency,
+              },
+            },
+          }
+        );
+
+        workers.push(worker);
+
+        worker.on('message', (message: WorkerMessage) => {
+          if (message.error) {
+            fail(new Error(`Worker error: ${message.error}`));
+            return;
+          }
+
+          if (!message.results) {
+            fail(new Error('Worker returned an empty result.'));
+            return;
+          }
+
+          results.push(...message.results);
+          completed += message.results.length;
+
+          renderProgress(
+            completed,
+            total,
+            startedAt,
+            activeWorkers
+          );
+
+          dispatch(worker);
+        });
+
+       worker.on('error', error => {
+  fail(
+    error instanceof Error
+      ? error
+      : new Error(String(error))
+  );
+});
+        worker.on('exit', code => {
+          if (code !== 0 && !settled) {
+            fail(new Error(`Worker stopped with exit code ${code}`));
+          }
+        });
+      }
+
+      // Запускаем первую задачу каждому Worker.
+      for (const worker of workers) {
+        dispatch(worker);
+      }
+    } catch (error) {
+      fail(error instanceof Error ? error : new Error(String(error)));
+    }
+  });
+}
+
+async function main() {
+  const loadStartedAt = Date.now();
+
   const tokens = loadTokens(DB_PATH)
     .sort((a, b) => a.createdAt - b.createdAt);
 
@@ -442,33 +467,35 @@ function main() {
   console.log(`Fee: ${CONFIG.feePerSidePct}% per side.`);
   console.log(`Slippage: ${CONFIG.slippagePerSideBps} bps per side + size impact.`);
 
-  const results: Evaluation[] = [];
+  const cpuCount = getCpuCount();
 
-  let totalCombinations = 0;
+  const allParams = [...combinations<Params>(GRID as any)]
+    .filter(p =>
+      p.countWindowEndSec > p.countWindowStartSec &&
+      p.buyCountMax >= p.buyCountMin &&
+      p.concentrationWindowSec > 0
+    );
 
-  for (const p of combinations<Params>(GRID as any)) {
-    if (p.countWindowEndSec <= p.countWindowStartSec) continue;
+  const batches = makeBatches(allParams, CONFIG.batchSize);
+  const workerCount = getWorkerCount(batches.length);
 
-    if (p.buyCountMax < p.buyCountMin) continue;
+  console.log(`CPU available: ${cpuCount}`);
+  console.log(`Workers: ${workerCount}`);
+  console.log(`Batch size: ${CONFIG.batchSize}`);
+  console.log(`Combinations: ${allParams.length.toLocaleString()}`);
+  console.log(`Batches: ${batches.length.toLocaleString()}`);
+  console.log(`Data loaded in: ${((Date.now() - loadStartedAt) / 1000).toFixed(1)} sec`);
+  console.log('');
 
-    if (p.concentrationWindowSec <= 0) continue;
+  const results = await runWorkerPool(
+    train,
+    test,
+    batches,
+    workerCount
+  );
 
-    totalCombinations++;
+  console.log('Sorting results...');
 
-    const trainResult = evaluate(train, p);
-    const testResult = evaluate(test, p);
-
-    results.push({
-      params: p,
-      train: trainResult.metrics,
-      test: testResult.metrics,
-      trainDiagnostics: trainResult.diagnostics,
-      testDiagnostics: testResult.diagnostics,
-    });
-  }
-
-  // Главный критерий — суммарный чистый PnL на train.
-  // Число сделок показывается отдельно, а не скрывается фильтром.
   results.sort((a, b) =>
     b.train.netPnlSol - a.train.netPnlSol ||
     b.train.trades - a.train.trades ||
@@ -476,25 +503,6 @@ function main() {
   );
 
   const top = results.slice(0, CONFIG.topResults);
-
-  // const report = {
-  //   generatedAt: new Date().toISOString(),
-  //   database: path.resolve(DB_PATH),
-  //   config: CONFIG,
-  //   grid: GRID,
-  //   tokenCount: tokens.length,
-  //   trainTokens: train.length,
-  //   testTokens: test.length,
-  //   totalCombinations,
-  //   note:
-  //     'All signal, entry and exit times are measured from token creation, except holding duration which starts from the observed entry execution proxy. No TP/SL. Tokens without signal or executable observed prices are skipped, not counted as losses. Ranking uses total train net PnL after modeled fees and slippage. Test results are report-only.',
-  //   topResults: top,
-  // };
-
-  // fs.writeFileSync(
-  //   path.join(OUT_DIR, 'report.json'),
-  //   JSON.stringify(report, null, 2)
-  // );
 
   const headers = [
     'rank',
@@ -545,7 +553,6 @@ function main() {
     lines.join('\n')
   );
 
-  // Диагностика исходной комбинации, близкой к исходной стратегии.
   const baseline: Params = {
     concentrationMax: 0.2934,
     concentrationWindowSec: 5,
@@ -559,14 +566,32 @@ function main() {
     sizeSol: 0.05,
   };
 
-  const baselineTrain = evaluate(train, baseline);
-  const baselineTest = evaluate(test, baseline);
+  const baselineResult = results.find(
+    r => JSON.stringify(r.params) === JSON.stringify(baseline)
+  );
 
   const diagnosticReport = {
     baselineParams: baseline,
-    train: baselineTrain,
-    test: baselineTest,
+    train: baselineResult
+      ? {
+          metrics: baselineResult.train,
+          diagnostics: baselineResult.trainDiagnostics,
+        }
+      : null,
+    test: baselineResult
+      ? {
+          metrics: baselineResult.test,
+          diagnostics: baselineResult.testDiagnostics,
+        }
+      : null,
     bestTrain: top[0] ?? null,
+    totalTokens: tokens.length,
+    trainTokens: train.length,
+    testTokens: test.length,
+    totalCombinations: results.length,
+    cpuCount,
+    workerCount,
+    batchSize: CONFIG.batchSize,
   };
 
   fs.writeFileSync(
@@ -574,16 +599,14 @@ function main() {
     JSON.stringify(diagnosticReport, null, 2)
   );
 
-  // console.log(`Evaluated ${totalCombinations} parameter combinations.`);
-  // console.log(`Saved results to ${OUT_DIR}`);
-
-  // console.log('\nBASELINE DIAGNOSTICS');
-  // console.log(JSON.stringify(diagnosticReport, null, 2));
-
-  // if (top.length) {
-  //   console.log('\nBEST TRAIN CONFIGURATION');
-  //   console.log(JSON.stringify(top[0], null, 2));
-  // }
+  console.log('');
+  console.log('Optimization complete.');
+  console.log(`Results: ${path.join(OUT_DIR, 'top-results.csv')}`);
+  console.log(`Diagnostics: ${path.join(OUT_DIR, 'diagnostics.json')}`);
+  console.log(`Total results: ${results.length.toLocaleString()}`);
 }
 
-main();
+main().catch(error => {
+  console.error('\nOptimization failed:', error);
+  process.exitCode = 1;
+});
