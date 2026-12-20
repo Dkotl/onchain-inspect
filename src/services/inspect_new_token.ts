@@ -14,11 +14,12 @@ export async function inspectNewToken(
     const tokenCreationTime = Math.floor(Date.now() / 1000);
     await delay(trade_CONFIG.buyDelayMs);
 
-    const  {trades}  = await collectTokenTransactions({
+    const { trades } = await collectTokenTransactions({
       mint: token.mint,
       creationTime: tokenCreationTime,
       heliusApiKey: trade_CONFIG.heliusApiKey,
       windowSeconds: trade_CONFIG.buyDelayMs / 1000,
+      allPages: false,
     });
 
     const result = checkStrategy(trades, tokenCreationTime);
@@ -32,7 +33,7 @@ export async function inspectNewToken(
 
     const candidate = token;
 
-    await buyToken(candidate , trade_CONFIG.buyAmountSol);
+    await buyToken(candidate, trade_CONFIG.buyAmountSol);
 
     console.log(
       `⏱ Ожидаем ${trade_CONFIG.sellDelayMs / 1000} секунд до продажи: ${token.symbol}`,

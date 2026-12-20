@@ -1,4 +1,3 @@
-
 import { pumpSdk } from "../connections/connect_pump_sdk.js";
 
 const CACHE_TTL_MS = 30 * 60 * 1000;
@@ -26,7 +25,8 @@ export async function getCachedGlobal(): Promise<Global> {
   }
 
   if (!globalPromise) {
-    globalPromise = pumpSdk.fetchGlobal()
+    globalPromise = pumpSdk
+      .fetchGlobal()
       .then((data) => {
         globalCache = {
           data,
@@ -49,7 +49,8 @@ export async function getCachedFeeConfig(): Promise<FeeConfig> {
   }
 
   if (!feeConfigPromise) {
-    feeConfigPromise = pumpSdk.fetchFeeConfig()
+    feeConfigPromise = pumpSdk
+      .fetchFeeConfig()
       .then((data) => {
         feeConfigCache = {
           data,

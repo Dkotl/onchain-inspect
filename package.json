@@ -6,6 +6,7 @@
   "type": "module",
   "scripts": {
     "trade": "tsx src/index.ts",
+    "collect": "tsx src/collect_trade_data/collect.ts",
     "typecheck": "tsc --noEmit"
   },
   "repository": {

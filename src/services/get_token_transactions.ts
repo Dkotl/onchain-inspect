@@ -1,4 +1,5 @@
 import { NormalizedTrade } from "../lib/types.js";
+import { delay } from "../lib/utils.js";
 
 const PUMP_PROGRAM_ID = "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P";
 const SOL_MINT = "So11111111111111111111111111111111111111112";
@@ -19,6 +20,7 @@ export interface CollectTransactionsParams {
   creationTime: number;
   heliusApiKey: string;
   windowSeconds: number;
+  allPages?: boolean;
 }
 
 interface ScanTransaction {
@@ -61,6 +63,7 @@ async function heliusScan(params: {
   heliusApiKey: string;
   scanLimit: number;
   timeoutMs: number;
+  paginationToken?: string;
 }): Promise<ScanResponse> {
   const response = await fetch(
     `https://mainnet.helius-rpc.com/v1/parsed-events/scan?api-key=${params.heliusApiKey}`,
@@ -83,6 +86,9 @@ async function heliusScan(params: {
         },
         limit: params.scanLimit,
         rawTransaction: "json",
+        ...(params.paginationToken
+          ? { paginationToken: params.paginationToken }
+          : {}),
       }),
       signal: AbortSignal.timeout(params.timeoutMs),
     },
@@ -467,72 +473,110 @@ export async function collectTokenTransactions(
     mint,
     creationTime,
     heliusApiKey,
-    windowSeconds ,
+    windowSeconds,
+    allPages = false,
   } = params;
 
   const endTime = creationTime + windowSeconds;
 
-  const result = await heliusScan({
-    mint,
-    startTime: creationTime,
-    endTime,
-    heliusApiKey,
-    scanLimit: 100,
-    timeoutMs: 20_000,
-  });
-
-  if (result.paginationToken) {
-    throw new Error("Helius вернул paginationToken: история неполная");
-  }
-
-  const stoppedOn = result.scan?.stoppedOn?.toLowerCase();
-
-  if (
-    stoppedOn &&
-    ["budget", "deadline", "limit", "timeout"].some((value) =>
-      stoppedOn.includes(value),
-    )
-  ) {
-    throw new Error(`Helius остановил неполное сканирование: ${stoppedOn}`);
-  }
-
-  const transactions = result.data;
-
-  if (!Array.isArray(transactions)) {
-    throw new Error("Helius не вернул массив операций");
-  }
-
-  if (
-    typeof result.scan?.scannedTransactions === "number" &&
-    typeof result.scan?.matchedTransactions === "number" &&
-    result.scan.scannedTransactions < result.scan.matchedTransactions
-  ) {
-    throw new Error("Некорректная статистика Helius Scan");
-  }
-
   const trades: NormalizedTrade[] = [];
   const signatures = new Set<string>();
+  const usedPaginationTokens = new Set<string>();
 
-  for (const tx of transactions) {
-    if (!tx.signature) {
-      throw new Error("В ответе Helius есть операция без signature");
+  let paginationToken: string | undefined;
+  let pageNumber = 0;
+
+  while (true) {
+    pageNumber++;
+
+    const result = await heliusScan({
+      mint,
+      startTime: creationTime,
+      endTime,
+      heliusApiKey,
+      scanLimit: 100,
+      timeoutMs: 20_000,
+      ...(allPages && paginationToken ? { paginationToken } : {}),
+    });
+
+    const transactions = result.data;
+
+    if (!Array.isArray(transactions)) {
+      throw new Error("Helius не вернул массив операций");
     }
 
-    if (signatures.has(tx.signature)) continue;
-    signatures.add(tx.signature);
+    const stoppedOn = result.scan?.stoppedOn?.toLowerCase();
 
-    const timestamp = getBlockTime(tx);
-
-    if (timestamp === null) {
-      throw new Error(`Нет blockTime у операции ${tx.signature}`);
+    // "limit" не считаем ошибкой: 100 результатов на странице — ожидаемый лимит.
+    if (
+      stoppedOn &&
+      ["budget", "deadline", "timeout"].some((value) =>
+        stoppedOn.includes(value),
+      )
+    ) {
+      throw new Error(
+        `Helius остановил неполное сканирование: ${stoppedOn}`,
+      );
     }
 
-    if (timestamp < creationTime || timestamp >= endTime) {
-      continue;
+    if (
+      typeof result.scan?.scannedTransactions === "number" &&
+      typeof result.scan?.matchedTransactions === "number" &&
+      result.scan.scannedTransactions < result.scan.matchedTransactions
+    ) {
+      throw new Error("Некорректная статистика Helius Scan");
     }
 
-    trades.push(normalizeTrade(tx, mint));
+    for (const tx of transactions) {
+      if (!tx.signature) {
+        throw new Error("В ответе Helius есть операция без signature");
+      }
+
+      if (signatures.has(tx.signature)) continue;
+      signatures.add(tx.signature);
+
+      const timestamp = getBlockTime(tx);
+
+      if (timestamp === null) {
+        throw new Error(`Нет blockTime у операции ${tx.signature}`);
+      }
+
+      if (timestamp < creationTime || timestamp >= endTime) {
+        continue;
+      }
+
+      trades.push(normalizeTrade(tx, mint));
+    }
+
+    // Обычный режим: только первая страница (максимум 100 записей).
+    if (!allPages) {
+      break;
+    }
+
+    // Режим сборщика: продолжаем, пока Helius возвращает следующий токен.
+    const nextToken = result.paginationToken;
+
+    if (!nextToken) {
+      break;
+    }
+
+    // Защита от бесконечного цикла при повторении paginationToken.
+    if (usedPaginationTokens.has(nextToken)) {
+      throw new Error(
+        `Helius вернул повторный paginationToken на странице ${pageNumber}`,
+      );
+    }
+
+    usedPaginationTokens.add(nextToken);
+    paginationToken = nextToken;
+    delay(200)
   }
+
+  console.log(
+    `[${mint}] Сканирование завершено: ` +
+      `режим=${allPages ? "allPages" : "singlePage"}, ` +
+      `страниц=${pageNumber}, сделок=${trades.length}`,
+  );
 
   return { trades };
 }

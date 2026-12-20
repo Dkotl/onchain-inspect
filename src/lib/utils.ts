@@ -1,7 +1,7 @@
 import {
-    TOKEN_2022_PROGRAM_ID,
-    TOKEN_PROGRAM_ID,
-    getAssociatedTokenAddress,
+  TOKEN_2022_PROGRAM_ID,
+  TOKEN_PROGRAM_ID,
+  getAssociatedTokenAddress,
 } from "@solana/spl-token";
 import { PublicKey } from "@solana/web3.js";
 import BN from "bn.js";
