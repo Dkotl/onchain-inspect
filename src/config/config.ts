@@ -18,7 +18,7 @@ export const CONCENTRATION_WINDOW_SEC = 10;
 export const BUY_COUNT_WINDOW_START_SEC = 0;
 export const BUY_COUNT_WINDOW_END_SEC = 7;
 export const CONFIG = {
-  buyAmountSol: 0.005,
+  buyAmountSol: 0.002,
   heliusApiKey: HELIUS_API_KEY,
   heliusRpcUrl: HELIUS_RPC_URL,
 
