@@ -104,23 +104,23 @@ const CONFIG = {
   workers: Number(process.env.WORKERS ?? 0),
 };
 
+
 const GRID = {
   concentrationMax: [0.25, 0.3, 0.35, 0.40, 0.50, 0.60],
-  concentrationWindowSec: [3, 5,7,10],
+  concentrationWindowSec: [3, 5, 7, 10],
 
   buyCountMin: [0, 1, 2],
   buyCountMax: [3, 5, 7, 10, 15],
 
-  countWindowStartSec: [0,1,2, 3],
-  countWindowEndSec: [5, 7, 10,15],
+  countWindowStartSec: [0, 1, 2, 3],
+  countWindowEndSec: [5, 7, 10, 15],
 
-  entrySec: [ 5, 7, 10, 15],
+  entrySec: [5, 7, 10, 15],
   holdSec: [15, 30, 45, 60, 90, 120, 180],
-
-  maxExitDelaySec: [5, 15, 30, 60],
 
   sizeSol: [0.05],
 };
+
 
 function safeJson<T>(value: string, fallback: T): T {
   try {

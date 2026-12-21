@@ -27,7 +27,6 @@ type Params = {
   countWindowEndSec: number;
   entrySec: number;
   holdSec: number;
-  maxExitDelaySec: number;
   sizeSol: number;
 };
 
@@ -139,14 +138,11 @@ function validateParams(p: Params): void {
     throw new Error('Invalid concentrationMax');
   }
 
-  if (!Number.isFinite(p.buyCountMin) ||
-      !Number.isInteger(p.buyCountMin) ||
-      p.buyCountMin < 0) {
+  if (!Number.isInteger(p.buyCountMin) || p.buyCountMin < 0) {
     throw new Error('Invalid buyCountMin');
   }
 
-  if (!Number.isFinite(p.buyCountMax) ||
-      !Number.isInteger(p.buyCountMax) ||
+  if (!Number.isInteger(p.buyCountMax) ||
       p.buyCountMax < p.buyCountMin) {
     throw new Error('Invalid buyCountMax');
   }
@@ -158,20 +154,17 @@ function validateParams(p: Params): void {
   }
 
   if (!isFiniteNonNegative(p.entrySec) ||
-      !isFiniteNonNegative(p.holdSec) ||
-      !isFiniteNonNegative(p.maxExitDelaySec)) {
-    throw new Error('Invalid entry/hold/exit timing');
+      !isFiniteNonNegative(p.holdSec)) {
+    throw new Error('Invalid entry/hold timing');
   }
 }
 
 // --------------------------------------------------
-// Token and trade sanitization
+// Token sanitization
 // --------------------------------------------------
 
 function sanitizeToken(token: TokenData): TokenData | null {
-  if (!token || typeof token !== 'object') {
-    return null;
-  }
+  if (!token || typeof token !== 'object') return null;
 
   if (typeof token.mint !== 'string' || !token.mint.trim()) {
     return null;
@@ -230,9 +223,7 @@ function sanitizeToken(token: TokenData): TokenData | null {
     validTrades.push(t);
   }
 
-  if (validTrades.length < 2) {
-    return null;
-  }
+  if (validTrades.length < 2) return null;
 
   validTrades.sort((a, b) => a.timestamp - b.timestamp);
 
@@ -252,10 +243,7 @@ function sanitizeTokens(tokens: TokenData[]): TokenData[] {
 
   for (const token of tokens) {
     const clean = sanitizeToken(token);
-
-    if (clean) {
-      result.push(clean);
-    }
+    if (clean) result.push(clean);
   }
 
   return result;
@@ -284,7 +272,7 @@ function emptyDiagnostics(total: number): Diagnostics {
 }
 
 // --------------------------------------------------
-// Price calculation
+// Price and execution
 // --------------------------------------------------
 
 function price(t: Trade): number {
@@ -318,7 +306,6 @@ function executionPrice(
 
   const slip = bps / 10000;
 
-  // A sell execution price cannot be zero or negative.
   if (side === 'sell' && slip >= 1) {
     return NaN;
   }
@@ -350,8 +337,7 @@ function checkSignal(
   const walletVolumes = new Map<string, number>();
 
   for (const t of concentrationTrades) {
-    const previous = walletVolumes.get(t.wallet) ?? 0;
-    const next = previous + t.solAmount;
+    const next = (walletVolumes.get(t.wallet) ?? 0) + t.solAmount;
 
     if (!Number.isFinite(next)) {
       diagnostics.failedConcentration++;
@@ -370,12 +356,6 @@ function checkSignal(
   }
 
   const largestVolume = Math.max(...walletVolumes.values());
-
-  if (!isFinitePositive(largestVolume)) {
-    diagnostics.failedConcentration++;
-    return false;
-  }
-
   const largestShare = largestVolume / totalVolume;
 
   if (!Number.isFinite(largestShare) ||
@@ -408,7 +388,31 @@ function checkSignal(
 }
 
 // --------------------------------------------------
-// Trade simulation
+// Find last known trade at or before exit time
+// --------------------------------------------------
+
+function findLastKnownTrade(
+  trades: Trade[],
+  entryTimestamp: number,
+  exitTimestamp: number
+): Trade | null {
+  let result: Trade | null = null;
+
+  for (const t of trades) {
+    if (t.timestamp < entryTimestamp) continue;
+
+    if (t.timestamp > exitTimestamp) {
+      break;
+    }
+
+    result = t;
+  }
+
+  return result;
+}
+
+// --------------------------------------------------
+// Simulation
 // --------------------------------------------------
 
 function simulateToken(
@@ -429,7 +433,7 @@ function simulateToken(
     return null;
   }
 
-  // Entry must be an actual buy.
+  // Entry: first actual buy in the entry window.
   const entryTrade = token.trades.find(t =>
     t.type === 'buy' &&
     t.timestamp >= entryTime &&
@@ -464,20 +468,21 @@ function simulateToken(
     return null;
   }
 
+  // Exit at the exact target time.
   const exitTime = entryTrade.timestamp + p.holdSec;
-  const latestExitTime = exitTime + p.maxExitDelaySec;
 
-  if (!Number.isFinite(exitTime) ||
-      !Number.isFinite(latestExitTime)) {
+  if (!Number.isFinite(exitTime)) {
     diagnostics.noExit++;
     return null;
   }
 
-  // Exit must be an actual sell.
-  const exitTrade = token.trades.find(t =>
-    t.type === 'sell' &&
-    t.timestamp >= exitTime &&
-    t.timestamp <= latestExitTime
+  // Use the last known trade at or before exitTime.
+  // It can be either buy or sell.
+  // Never use a trade that happened after exitTime.
+  const exitTrade = findLastKnownTrade(
+    token.trades,
+    entryTrade.timestamp,
+    exitTime
   );
 
   if (!exitTrade) {
@@ -542,9 +547,7 @@ function calculateMetrics(
   for (const pnl of validPnls) {
     equity += pnl;
 
-    if (!Number.isFinite(equity)) {
-      continue;
-    }
+    if (!Number.isFinite(equity)) continue;
 
     peak = Math.max(peak, equity);
     maxDrawdown = Math.max(maxDrawdown, peak - equity);
