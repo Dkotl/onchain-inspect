@@ -104,23 +104,23 @@ const CONFIG = {
   workers: Number(process.env.WORKERS ?? 0),
 };
 
+
 const GRID = {
-  concentrationMax: [0.25, 0.2934, 0.35, 0.40, 0.50, 0.60],
-  concentrationWindowSec: [3, 5],
+  concentrationMax: [0.25, 0.3, 0.35, 0.40, 0.50, 0.60],
+  concentrationWindowSec: [3, 5, 7, 10],
 
   buyCountMin: [0, 1, 2],
   buyCountMax: [3, 5, 7, 10, 15],
 
-  countWindowStartSec: [2, 3],
-  countWindowEndSec: [5, 7, 10],
+  countWindowStartSec: [0, 1, 2, 3],
+  countWindowEndSec: [5, 7, 10, 15],
 
-  entrySec: [3, 5, 7, 10, 15],
+  entrySec: [5, 7, 10, 15],
   holdSec: [15, 30, 45, 60, 90, 120, 180],
-
-  maxExitDelaySec: [5, 15, 30, 60],
 
   sizeSol: [0.05],
 };
+
 
 function safeJson<T>(value: string, fallback: T): T {
   try {
@@ -128,6 +128,12 @@ function safeJson<T>(value: string, fallback: T): T {
   } catch {
     return fallback;
   }
+}
+
+function isFinitePositive(value: unknown): value is number {
+  return typeof value === 'number' &&
+    Number.isFinite(value) &&
+    value > 0;
 }
 
 function loadTokens(dbPath: string): TokenData[] {
@@ -145,39 +151,111 @@ function loadTokens(dbPath: string): TokenData[] {
       'SELECT mint, init_date, token_json, transactions_list FROM tokens'
     ).all() as TokenRow[];
 
-    return rows.map(row => {
+    const result: TokenData[] = [];
+
+    for (const row of rows) {
+      if (!row || typeof row.mint !== 'string' || !row.mint.trim()) {
+        continue;
+      }
+
       const meta = safeJson<any>(row.token_json, {});
-      const raw = safeJson<Trade[]>(row.transactions_list, []);
+      const raw = safeJson<unknown>(row.transactions_list, []);
 
-      const trades = raw
-        .filter(t =>
-          t &&
-          (t.type === 'buy' || t.type === 'sell') &&
-          t.quoteCurrency === CONFIG.quoteCurrency &&
-          Number.isFinite(Number(t.timestamp)) &&
-          Number(t.solAmount) > 0 &&
-          Number(t.tokenAmount) > 0 &&
-          typeof t.wallet === 'string'
-        )
-        .map(t => ({
-          ...t,
-          timestamp: Number(t.timestamp),
-          solAmount: Number(t.solAmount),
-          tokenAmount: Number(t.tokenAmount),
-        }))
-        .sort((a, b) => a.timestamp - b.timestamp);
+      // Both fields are expected to contain Unix timestamps in seconds.
+      const initDate = Number(row.init_date);
+      const metaTimestamp = Number(meta?.timestamp);
 
-      const createdAt =
-        Number(row.init_date) ||
-        Number(meta.timestamp) ||
-        0;
+      const createdAt = isFinitePositive(initDate)
+        ? initDate
+        : isFinitePositive(metaTimestamp)
+          ? metaTimestamp
+          : NaN;
 
-      return {
+      if (!isFinitePositive(createdAt) || !Array.isArray(raw)) {
+        continue;
+      }
+
+      const seenSignatures = new Set<string>();
+      const trades: Trade[] = [];
+
+      for (const item of raw) {
+        if (!item || typeof item !== 'object') continue;
+
+        const t = item as Record<string, unknown>;
+
+        if (t.type !== 'buy' && t.type !== 'sell') continue;
+        if (t.quoteCurrency !== CONFIG.quoteCurrency) continue;
+
+        if (typeof t.wallet !== 'string' || !t.wallet.trim()) {
+          continue;
+        }
+
+        const timestamp = Number(t.timestamp);
+        const solAmount = Number(t.solAmount);
+        const tokenAmount = Number(t.tokenAmount);
+
+        if (!isFinitePositive(timestamp)) continue;
+        if (timestamp < createdAt) continue;
+
+        if (!isFinitePositive(solAmount)) continue;
+        if (!isFinitePositive(tokenAmount)) continue;
+
+        const quoteAmount = t.quoteAmount === undefined
+          ? undefined
+          : Number(t.quoteAmount);
+
+        if (
+          quoteAmount !== undefined &&
+          !isFinitePositive(quoteAmount)
+        ) {
+          continue;
+        }
+
+        let signature: string | undefined;
+
+        if (t.signature !== undefined) {
+          if (
+            typeof t.signature !== 'string' ||
+            !t.signature.trim()
+          ) {
+            continue;
+          }
+
+          signature = t.signature;
+
+          if (seenSignatures.has(signature)) {
+            continue;
+          }
+
+          seenSignatures.add(signature);
+        }
+
+        trades.push({
+          type: t.type,
+          signature,
+          wallet: t.wallet,
+          timestamp,
+          solAmount,
+          quoteAmount,
+          quoteCurrency: CONFIG.quoteCurrency,
+          tokenAmount,
+        });
+      }
+
+      trades.sort((a, b) => a.timestamp - b.timestamp);
+
+      if (trades.length < 2) {
+        continue;
+      }
+
+      result.push({
         mint: row.mint,
         createdAt,
         trades,
-      };
-    }).filter(t => t.createdAt > 0 && t.trades.length >= 2);
+      });
+    }
+
+    return result;
   } finally {
     db.close();
   }

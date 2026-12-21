@@ -1,22 +1,25 @@
+
 import {
+  BUY_COUNT_WINDOW_END_SEC,
+  BUY_COUNT_WINDOW_START_SEC,
+  CONCENTRATION_WINDOW_SEC,
   STRATEGY_BUYER_SHARE_MAX,
-  STRATEGY_BUYS_2_TO_5_MAX,
+  STRATEGY_BUYS_WINDOW_MAX,
 } from "../config/config.js";
+
 import { NormalizedTrade } from "../lib/types.js";
 
 export interface StrategyResult {
   passed: boolean;
   reason: string;
   largestBuyerShare: number;
-  buysFrom2To5Seconds: number;
+  buysFromWindow: number;
 }
 
 export function checkStrategy(
   trades: NormalizedTrade[],
   creationTime: number,
 ): StrategyResult {
-  const buys = trades.filter((trade) => trade.type === "buy");
-
   const emptyResult = (
     reason: string,
     share = 0,
@@ -25,30 +28,61 @@ export function checkStrategy(
     passed: false,
     reason,
     largestBuyerShare: share,
-    buysFrom2To5Seconds: count,
+    buysFromWindow: count,
   });
 
-  if (buys.length === 0) {
-    return emptyResult("Нет покупок за первые 5 секунд");
+  // Учитываем только покупки.
+  const buys = trades.filter(
+    (trade) => trade.type === "buy",
+  );
+
+  // Покупки в окне концентрации [0, 10).
+  const concentrationBuys = buys.filter((trade) => {
+    const seconds = trade.timestamp - creationTime;
+
+    return (
+      seconds >= 0 &&
+      seconds < CONCENTRATION_WINDOW_SEC
+    );
+  });
+
+  // Покупки в окне подсчёта [0, 7).
+  const countWindowBuys = buys.filter((trade) => {
+    const seconds = trade.timestamp - creationTime;
+
+    return (
+      seconds >= BUY_COUNT_WINDOW_START_SEC &&
+      seconds < BUY_COUNT_WINDOW_END_SEC
+    );
+  });
+
+  const buysFromWindow = countWindowBuys.length;
+
+  if (concentrationBuys.length === 0) {
+    return emptyResult(
+      `Нет покупок за первые ${CONCENTRATION_WINDOW_SEC} секунд`,
+      0,
+      buysFromWindow,
+    );
   }
 
+  // Проверяем корректность данных только в окне концентрации.
   const walletVolumes = new Map<string, number>();
+
   let totalSolVolume = 0;
 
-  for (const trade of buys) {
+  for (const trade of concentrationBuys) {
     if (
       !trade.wallet ||
       trade.quoteCurrency !== "SOL" ||
       !Number.isFinite(trade.solAmount) ||
       trade.solAmount <= 0
     ) {
-      return emptyResult("Недостаточно данных для расчёта SOL-объёма");
-    }
-
-    const seconds = trade.timestamp - creationTime;
-
-    if (seconds < 0 || seconds >= 5) {
-      continue;
+      return emptyResult(
+        "Недостаточно данных для расчёта SOL-объёма",
+        0,
+        buysFromWindow,
+      );
     }
 
     totalSolVolume += trade.solAmount;
@@ -59,31 +93,37 @@ export function checkStrategy(
     );
   }
 
-  if (totalSolVolume <= 0) {
-    return emptyResult("Общий SOL-объём покупок равен нулю");
-  }
-
-  const largestWalletVolume = Math.max(...walletVolumes.values());
-  const largestBuyerShare = (largestWalletVolume / totalSolVolume) * 100;
-
-  const buysFrom2To5Seconds = buys.filter((trade) => {
-    const seconds = trade.timestamp - creationTime;
-    return seconds >= 2 && seconds < 5;
-  }).length;
-
-  if (largestBuyerShare > STRATEGY_BUYER_SHARE_MAX) {
+  if (totalSolVolume <= 0 || walletVolumes.size === 0) {
     return emptyResult(
-      `Крупнейший покупатель: ${largestBuyerShare.toFixed(2)}%`,
-      largestBuyerShare,
-      buysFrom2To5Seconds,
+      "Общий SOL-объём покупок равен нулю",
+      0,
+      buysFromWindow,
     );
   }
 
-  if (buysFrom2To5Seconds > STRATEGY_BUYS_2_TO_5_MAX) {
+  // Находим крупнейший объём одного кошелька.
+  const largestWalletVolume = Math.max(
+    ...walletVolumes.values(),
+  );
+
+  const largestBuyerShare =
+    (largestWalletVolume / totalSolVolume) * 100;
+
+  // Проверка концентрации.
+  if (largestBuyerShare > STRATEGY_BUYER_SHARE_MAX) {
     return emptyResult(
-      `Покупок в интервале 2–5 секунд: ${buysFrom2To5Seconds}`,
+      `Крупнейший покупатель: ${largestBuyerShare.toFixed(2)}% (максимум ${STRATEGY_BUYER_SHARE_MAX}%)`,
       largestBuyerShare,
-      buysFrom2To5Seconds,
+      buysFromWindow,
+    );
+  }
+
+  // Проверка количества покупок.
+  if (buysFromWindow > STRATEGY_BUYS_WINDOW_MAX) {
+    return emptyResult(
+      `Покупок в интервале ${BUY_COUNT_WINDOW_START_SEC}–${BUY_COUNT_WINDOW_END_SEC} секунд: ${buysFromWindow} (максимум ${STRATEGY_BUYS_WINDOW_MAX})`,
+      largestBuyerShare,
+      buysFromWindow,
     );
   }
 
@@ -91,6 +131,6 @@ export function checkStrategy(
     passed: true,
     reason: "Все проверки пройдены",
     largestBuyerShare,
-    buysFrom2To5Seconds,
+    buysFromWindow,
   };
 }
