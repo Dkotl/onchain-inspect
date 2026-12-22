@@ -106,13 +106,13 @@ const CONFIG = {
 
 
 const GRID = {
-  concentrationMax: [0.25, 0.3, 0.35, 0.40, 0.50, 0.60],
+  concentrationMax: [0.3, 0.40, 0.50, 0.60],
   concentrationWindowSec: [3, 5, 7, 10],
 
   buyCountMin: [0, 1, 2],
   buyCountMax: [3, 5, 7, 10, 15],
 
-  countWindowStartSec: [0, 1, 2, 3],
+  countWindowStartSec: [0, 1, 2],
   countWindowEndSec: [5, 7, 10, 15],
 
   entrySec: [5, 7, 10, 15],

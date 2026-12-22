@@ -4,6 +4,7 @@ import {
   BUY_COUNT_WINDOW_START_SEC,
   CONCENTRATION_WINDOW_SEC,
   STRATEGY_BUYER_SHARE_MAX,
+  STRATEGY_BUYS_WINDOW_MIN,
   STRATEGY_BUYS_WINDOW_MAX,
 } from "../config/config.js";
 
@@ -36,7 +37,7 @@ export function checkStrategy(
     (trade) => trade.type === "buy",
   );
 
-  // Покупки в окне концентрации [0, 10).
+  // Окно концентрации: [0, 10).
   const concentrationBuys = buys.filter((trade) => {
     const seconds = trade.timestamp - creationTime;
 
@@ -46,7 +47,7 @@ export function checkStrategy(
     );
   });
 
-  // Покупки в окне подсчёта [0, 7).
+  // Окно количества покупок: [1, 10).
   const countWindowBuys = buys.filter((trade) => {
     const seconds = trade.timestamp - creationTime;
 
@@ -66,7 +67,7 @@ export function checkStrategy(
     );
   }
 
-  // Проверяем корректность данных только в окне концентрации.
+  // Проверяем данные для расчёта концентрации.
   const walletVolumes = new Map<string, number>();
 
   let totalSolVolume = 0;
@@ -101,7 +102,7 @@ export function checkStrategy(
     );
   }
 
-  // Находим крупнейший объём одного кошелька.
+  // Крупнейшая доля одного кошелька.
   const largestWalletVolume = Math.max(
     ...walletVolumes.values(),
   );
@@ -118,10 +119,19 @@ export function checkStrategy(
     );
   }
 
-  // Проверка количества покупок.
+  // Минимальное количество покупок.
+  if (buysFromWindow < STRATEGY_BUYS_WINDOW_MIN) {
+    return emptyResult(
+      `Недостаточно покупок в интервале ${BUY_COUNT_WINDOW_START_SEC}–${BUY_COUNT_WINDOW_END_SEC} секунд: ${buysFromWindow} (минимум ${STRATEGY_BUYS_WINDOW_MIN})`,
+      largestBuyerShare,
+      buysFromWindow,
+    );
+  }
+
+  // Максимальное количество покупок.
   if (buysFromWindow > STRATEGY_BUYS_WINDOW_MAX) {
     return emptyResult(
-      `Покупок в интервале ${BUY_COUNT_WINDOW_START_SEC}–${BUY_COUNT_WINDOW_END_SEC} секунд: ${buysFromWindow} (максимум ${STRATEGY_BUYS_WINDOW_MAX})`,
+      `Слишком много покупок в интервале ${BUY_COUNT_WINDOW_START_SEC}–${BUY_COUNT_WINDOW_END_SEC} секунд: ${buysFromWindow} (максимум ${STRATEGY_BUYS_WINDOW_MAX})`,
       largestBuyerShare,
       buysFromWindow,
     );
