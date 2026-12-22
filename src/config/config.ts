@@ -13,15 +13,19 @@ export const WALLET_PRIVATE_KEY = process.env.WALLET_PRIVATE_KEY || "";
 export const SLIPPAGE = 0.01;
 
 export const STRATEGY_BUYER_SHARE_MAX = 60;
-export const STRATEGY_BUYS_WINDOW_MAX = 5;
+export const STRATEGY_BUYS_WINDOW_MIN = 1;
+export const STRATEGY_BUYS_WINDOW_MAX = 10;
+
 export const CONCENTRATION_WINDOW_SEC = 10;
-export const BUY_COUNT_WINDOW_START_SEC = 0;
-export const BUY_COUNT_WINDOW_END_SEC = 7;
+
+export const BUY_COUNT_WINDOW_START_SEC = 1;
+export const BUY_COUNT_WINDOW_END_SEC = 10;
+
 export const CONFIG = {
   buyAmountSol: 0.002,
   heliusApiKey: HELIUS_API_KEY,
   heliusRpcUrl: HELIUS_RPC_URL,
 
-  buyDelayMs: 7_000,
-  sellDelayMs: 60_000,
+  buyDelayMs: 15_000,
+  sellDelayMs: 15_000,
 };
