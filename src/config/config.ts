@@ -29,9 +29,7 @@ export const BUY_COUNT_WINDOW_START_SEC = 0;
 export const BUY_COUNT_WINDOW_END_SEC = 15;
 
 export const CONFIG = {
-  // Match the historical test position size.
   buyAmountSol: 0.05,
-
   heliusApiKey: HELIUS_API_KEY,
   heliusRpcUrl: HELIUS_RPC_URL,
 
