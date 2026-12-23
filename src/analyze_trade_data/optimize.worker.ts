@@ -63,6 +63,9 @@ type Evaluation = {
 
 type WorkerConfig = {
   feePerSidePct: number;
+  solanaBaseFeeLamportsPerSignature: number;
+  solanaSignaturesPerTx: number;
+  solanaPriorityFeeLamportsPerTx: number;
   slippagePerSideBps: number;
   sizeImpactBpsPerSol: number;
   maxEntryDelaySec: number;
@@ -105,6 +108,21 @@ function validateConfig(): void {
     throw new Error('Invalid feePerSidePct');
   }
 
+  if (!Number.isInteger(config.solanaBaseFeeLamportsPerSignature) ||
+      config.solanaBaseFeeLamportsPerSignature < 0) {
+    throw new Error('Invalid solanaBaseFeeLamportsPerSignature');
+  }
+
+  if (!Number.isInteger(config.solanaSignaturesPerTx) ||
+      config.solanaSignaturesPerTx < 1) {
+    throw new Error('Invalid solanaSignaturesPerTx');
+  }
+
+  if (!Number.isInteger(config.solanaPriorityFeeLamportsPerTx) ||
+      config.solanaPriorityFeeLamportsPerTx < 0) {
+    throw new Error('Invalid solanaPriorityFeeLamportsPerTx');
+  }
+
   if (!isFiniteNonNegative(config.slippagePerSideBps)) {
     throw new Error('Invalid slippagePerSideBps');
   }
@@ -121,6 +139,20 @@ function validateConfig(): void {
       !config.quoteCurrency.trim()) {
     throw new Error('Invalid quoteCurrency');
   }
+}
+
+const LAMPORTS_PER_SOL = 1_000_000_000;
+
+function getSolanaNetworkFeeSol(): number {
+  const baseFeeLamports =
+    config.solanaBaseFeeLamportsPerSignature *
+    config.solanaSignaturesPerTx;
+
+  const totalLamports =
+    baseFeeLamports +
+    config.solanaPriorityFeeLamportsPerTx;
+
+  return totalLamports / LAMPORTS_PER_SOL;
 }
 
 function validateParams(p: Params): void {
@@ -461,7 +493,13 @@ function simulateToken(
   }
 
   const fee = config.feePerSidePct / 100;
-  const entryCost = p.sizeSol * (1 + fee);
+  const solanaNetworkFeeSol = getSolanaNetworkFeeSol();
+
+  // Entry cost includes the order amount, protocol/service fee,
+  // and Solana base + priority network fee.
+  const entryCost =
+    p.sizeSol * (1 + fee) +
+    solanaNetworkFeeSol;
 
   if (!isFinitePositive(entryCost)) {
     diagnostics.invalidPrice++;
@@ -505,7 +543,11 @@ function simulateToken(
     return null;
   }
 
-  const netOut = grossOut * (1 - fee);
+  // Exit proceeds are reduced by protocol/service fee and
+  // the second Solana transaction's base + priority fee.
+  const netOut =
+    grossOut * (1 - fee) -
+    solanaNetworkFeeSol;
 
   if (!isFinitePositive(netOut)) {
     diagnostics.invalidPrice++;
@@ -530,7 +572,7 @@ function simulateToken(
 
 function calculateMetrics(
   pnls: number[],
-  sizeSol: number
+  entryCostPerTradeSol: number
 ): Metrics {
   const validPnls = pnls.filter(Number.isFinite);
 
@@ -554,7 +596,7 @@ function calculateMetrics(
   }
 
   const netPnlSol = validPnls.reduce((a, b) => a + b, 0);
-  const invested = validPnls.length * sizeSol;
+  const invested = validPnls.length * entryCostPerTradeSol;
 
   return {
     trades: validPnls.length,
@@ -599,7 +641,11 @@ function evaluate(
   }
 
   return {
-    metrics: calculateMetrics(pnls, p.sizeSol),
+    metrics: calculateMetrics(
+      pnls,
+      p.sizeSol * (1 + config.feePerSidePct / 100) +
+        getSolanaNetworkFeeSol()
+    ),
     diagnostics,
   };
 }

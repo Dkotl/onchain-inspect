@@ -85,11 +85,23 @@ const OUT_DIR = path.resolve('./optimizer-results');
 const CONFIG = {
   trainFraction: 0.70,
 
+  // Existing protocol/service fee model (not Solana network fee).
   feePerSidePct: 1.0,
+
+  // Solana network fee per transaction:
+  // base fee = 5,000 lamports per signature.
+  solanaBaseFeeLamportsPerSignature: 5_000,
+  solanaSignaturesPerTx: 1,
+
+  // Priority fee varies by transaction/network congestion.
+  // Set this to the observed/typical priority fee from your transactions.
+  // 0 means no priority fee is modeled.
+  solanaPriorityFeeLamportsPerTx: 0,
+
   slippagePerSideBps: 100,
   sizeImpactBpsPerSol: 250,
 
-  maxEntryDelaySec: 15,
+  maxEntryDelaySec: 0,
   quoteCurrency: 'SOL',
 
   creationTimeOnly: true,
@@ -110,7 +122,7 @@ const GRID = {
   concentrationWindowSec: [3, 5, 7, 10],
 
   buyCountMin: [0, 1, 2],
-  buyCountMax: [3, 5, 7, 10, 15],
+  buyCountMax: [ 5, 7, 10, 15],
 
   countWindowStartSec: [0, 1, 2],
   countWindowEndSec: [5, 7, 10, 15],
@@ -460,6 +472,9 @@ function runWorkerPool(
               test,
               config: {
                 feePerSidePct: CONFIG.feePerSidePct,
+                solanaBaseFeeLamportsPerSignature: CONFIG.solanaBaseFeeLamportsPerSignature,
+                solanaSignaturesPerTx: CONFIG.solanaSignaturesPerTx,
+                solanaPriorityFeeLamportsPerTx: CONFIG.solanaPriorityFeeLamportsPerTx,
                 slippagePerSideBps: CONFIG.slippagePerSideBps,
                 sizeImpactBpsPerSol: CONFIG.sizeImpactBpsPerSol,
                 maxEntryDelaySec: CONFIG.maxEntryDelaySec,
@@ -542,7 +557,10 @@ async function main() {
   console.log(`Loaded ${tokens.length} tokens (${train.length} train / ${test.length} test)`);
   console.log('Time anchor: token creation only.');
   console.log('Exit: time-based only. No TP/SL.');
-  console.log(`Fee: ${CONFIG.feePerSidePct}% per side.`);
+  console.log(`Protocol/service fee: ${CONFIG.feePerSidePct}% per side.`);
+  console.log(
+    `Solana network fee per tx: base ${CONFIG.solanaBaseFeeLamportsPerSignature} lamports x ${CONFIG.solanaSignaturesPerTx} signature(s) + priority ${CONFIG.solanaPriorityFeeLamportsPerTx} lamports.`
+  );
   console.log(`Slippage: ${CONFIG.slippagePerSideBps} bps per side + size impact.`);
 
   const cpuCount = getCpuCount();
