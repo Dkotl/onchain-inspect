@@ -22,7 +22,7 @@ export const BUY_COUNT_WINDOW_START_SEC = 1;
 export const BUY_COUNT_WINDOW_END_SEC = 10;
 
 export const CONFIG = {
-  buyAmountSol: 0.002,
+  buyAmountSol: 0.1,
   heliusApiKey: HELIUS_API_KEY,
   heliusRpcUrl: HELIUS_RPC_URL,
 
